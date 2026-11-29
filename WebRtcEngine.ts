@@ -266,7 +266,41 @@ export class WebRtcEngine {
     }
   }
 
+  public getDataBufferedAmount(): number {
+    try {
+      const dc = (this.conn as unknown as { dataChannel?: RTCDataChannel } | null)?.dataChannel;
+      return typeof dc?.bufferedAmount === 'number' ? dc.bufferedAmount : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  public isDataChannelCongested(): boolean {
+    return this.getDataBufferedAmount() > 96 * 1024;
+  }
+
+  public async adjustVideoBitrate(maxBitrateBps: number): Promise<void> {
+    try {
+      const pc = (
+        this.activeCall as unknown as { peerConnection?: RTCPeerConnection } | null
+      )?.peerConnection;
+      if (!pc || typeof pc.getSenders !== 'function') return;
+      const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (!videoSender || typeof videoSender.getParameters !== 'function') return;
+      const params = videoSender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      if (params.encodings[0].maxBitrate === maxBitrateBps) return;
+      params.encodings[0].maxBitrate = maxBitrateBps;
+      await videoSender.setParameters(params);
+    } catch {}
+  }
+
   public sendMirrorFrame(dataUrl: string): boolean {
+    if (this.getDataBufferedAmount() > 192 * 1024) {
+      return false;
+    }
     return this.sendData({ type: 'mirror-frame', dataUrl });
   }
 

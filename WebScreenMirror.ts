@@ -44,25 +44,127 @@ function getDirectText(el: HTMLElement): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
+export type NetworkTier = 'high' | 'medium' | 'low';
+
+export interface AdaptiveMirrorOptions {
+  isCongested?: () => boolean;
+  onQualityChange?: (tier: NetworkTier, maxBitrateBps: number, maxDim: number) => void;
+}
+
+interface TierPreset {
+  tier: NetworkTier;
+  maxDim: number;
+  domWidth: number;
+  jpegQuality: number;
+  nativePollMs: number;
+  domRenderMs: number;
+  backupFrameMs: number;
+  maxBitrateBps: number;
+}
+
+const TIER_PRESETS: Record<NetworkTier, TierPreset> = {
+  high: {
+    tier: 'high',
+    maxDim: 720,
+    domWidth: 450,
+    jpegQuality: 0.55,
+    nativePollMs: 95,
+    domRenderMs: 95,
+    backupFrameMs: 280,
+    maxBitrateBps: 750000,
+  },
+  medium: {
+    tier: 'medium',
+    maxDim: 500,
+    domWidth: 360,
+    jpegQuality: 0.38,
+    nativePollMs: 170,
+    domRenderMs: 160,
+    backupFrameMs: 520,
+    maxBitrateBps: 320000,
+  },
+  low: {
+    tier: 'low',
+    maxDim: 340,
+    domWidth: 280,
+    jpegQuality: 0.24,
+    nativePollMs: 320,
+    domRenderMs: 260,
+    backupFrameMs: 950,
+    maxBitrateBps: 140000,
+  },
+};
+
+function detectNetworkTier(congested: boolean, slowCount: number): TierPreset {
+  if (congested || slowCount >= 3) {
+    return TIER_PRESETS.low;
+  }
+  try {
+    const nav = navigator as Navigator & {
+      connection?: {
+        effectiveType?: string;
+        downlink?: number;
+        rtt?: number;
+        saveData?: boolean;
+      };
+    };
+    const conn = nav.connection;
+    if (conn) {
+      if (
+        conn.saveData ||
+        conn.effectiveType === 'slow-2g' ||
+        conn.effectiveType === '2g' ||
+        (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 0.7) ||
+        (typeof conn.rtt === 'number' && conn.rtt > 650)
+      ) {
+        return TIER_PRESETS.low;
+      }
+      if (
+        conn.effectiveType === '3g' ||
+        (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 2.2) ||
+        (typeof conn.rtt === 'number' && conn.rtt > 280) ||
+        slowCount >= 1
+      ) {
+        return TIER_PRESETS.medium;
+      }
+    }
+  } catch {}
+  return slowCount >= 1 ? TIER_PRESETS.medium : TIER_PRESETS.high;
+}
+
 export class WebScreenMirror {
   private canvas: HTMLCanvasElement | null = null;
   private stream: MediaStream | null = null;
-  private renderTimer: ReturnType<typeof setInterval> | null = null;
-  private frameTimer: ReturnType<typeof setInterval> | null = null;
+  private renderTimer: ReturnType<typeof setTimeout> | null = null;
+  private frameTimer: ReturnType<typeof setTimeout> | null = null;
   private active = false;
   private nativeImgBusy = false;
+  private currentTier: NetworkTier = 'high';
+  private slowStreak = 0;
+
+  private updateTier(options?: AdaptiveMirrorOptions): TierPreset {
+    const congested = Boolean(options?.isCongested?.());
+    const preset = detectNetworkTier(congested, this.slowStreak);
+    if (preset.tier !== this.currentTier) {
+      this.currentTier = preset.tier;
+      options?.onQualityChange?.(preset.tier, preset.maxBitrateBps, preset.maxDim);
+    }
+    return preset;
+  }
 
   public startDomMirror(
     rootSelector = '[data-mirror-root="true"]',
-    onBackupFrame?: (dataUrl: string) => void
+    onBackupFrame?: (dataUrl: string) => void,
+    options?: AdaptiveMirrorOptions
   ): MediaStream | null {
     this.stop();
     if (typeof document === 'undefined') return null;
 
+    const initialPreset = this.updateTier(options);
     const vw = Math.max(320, window.innerWidth || 390);
     const vh = Math.max(480, window.innerHeight || 844);
-    const targetW = 450;
-    const targetH = Math.max(560, Math.min(960, Math.round(targetW * (vh / vw))));
+    const targetW = initialPreset.domWidth;
+    const targetH = Math.max(400, Math.min(960, Math.round(targetW * (vh / vw))));
 
     const canvas = document.createElement('canvas');
     canvas.width = targetW;
@@ -75,9 +177,14 @@ export class WebScreenMirror {
 
     const renderFrame = () => {
       if (!this.active || !this.canvas) return;
+      const preset = this.updateTier(options);
       const curVw = Math.max(320, window.innerWidth || 390);
       const curVh = Math.max(480, window.innerHeight || 844);
-      const desiredH = Math.max(560, Math.min(960, Math.round(targetW * (curVh / curVw))));
+      const desiredW = preset.domWidth;
+      const desiredH = Math.max(400, Math.min(960, Math.round(desiredW * (curVh / curVw))));
+      if (canvas.width !== desiredW) {
+        canvas.width = desiredW;
+      }
       if (canvas.height !== desiredH) {
         canvas.height = desiredH;
       }
@@ -260,17 +367,27 @@ export class WebScreenMirror {
       ctx.restore();
     };
 
-    renderFrame();
-    this.renderTimer = setInterval(renderFrame, 90);
+    const scheduleRender = () => {
+      if (!this.active) return;
+      renderFrame();
+      const preset = this.updateTier(options);
+      this.renderTimer = setTimeout(scheduleRender, preset.domRenderMs);
+    };
+    scheduleRender();
 
     if (onBackupFrame) {
-      this.frameTimer = setInterval(() => {
+      const scheduleBackup = () => {
         if (!this.active || !this.canvas) return;
-        try {
-          const url = this.canvas.toDataURL('image/jpeg', 0.42);
-          onBackupFrame(url);
-        } catch {}
-      }, 1100);
+        const preset = this.updateTier(options);
+        if (!options?.isCongested?.()) {
+          try {
+            const url = this.canvas.toDataURL('image/jpeg', preset.jpegQuality);
+            onBackupFrame(url);
+          } catch {}
+        }
+        this.frameTimer = setTimeout(scheduleBackup, preset.backupFrameMs);
+      };
+      this.frameTimer = setTimeout(scheduleBackup, initialPreset.backupFrameMs);
     }
 
     try {
@@ -292,14 +409,16 @@ export class WebScreenMirror {
 
   public startNativeBridgeMirror(
     bridgeBaseUrl: string,
-    onBackupFrame?: (dataUrl: string) => void
+    onBackupFrame?: (dataUrl: string) => void,
+    options?: AdaptiveMirrorOptions
   ): MediaStream | null {
     this.stop();
     if (typeof document === 'undefined') return null;
 
+    const initialPreset = this.updateTier(options);
     const canvas = document.createElement('canvas');
-    canvas.width = 400;
-    canvas.height = 800;
+    canvas.width = initialPreset.maxDim;
+    canvas.height = Math.round(initialPreset.maxDim * 1.78);
     this.canvas = canvas;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
@@ -309,17 +428,30 @@ export class WebScreenMirror {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const pollNativeFrame = () => {
-      if (!this.active || this.nativeImgBusy || !this.canvas) return;
+      if (!this.active || !this.canvas) return;
+      const preset = this.updateTier(options);
+      if (this.nativeImgBusy) {
+        this.renderTimer = setTimeout(pollNativeFrame, preset.nativePollMs);
+        return;
+      }
       this.nativeImgBusy = true;
+      const startedAt = Date.now();
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed > 260) {
+          this.slowStreak = Math.min(4, this.slowStreak + 1);
+        } else if (this.slowStreak > 0) {
+          this.slowStreak = Math.max(0, this.slowStreak - 1);
+        }
         if (this.active && this.canvas) {
+          const activePreset = this.updateTier(options);
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            const maxDim = 800;
+            const maxDim = activePreset.maxDim;
             const ratio = img.naturalWidth / img.naturalHeight;
-            const targetW = ratio >= 1 ? maxDim : Math.max(240, Math.round(maxDim * ratio));
-            const targetH = ratio >= 1 ? Math.max(240, Math.round(maxDim / ratio)) : maxDim;
+            const targetW = ratio >= 1 ? maxDim : Math.max(200, Math.round(maxDim * ratio));
+            const targetH = ratio >= 1 ? Math.max(200, Math.round(maxDim / ratio)) : maxDim;
             if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
               this.canvas.width = targetW;
               this.canvas.height = targetH;
@@ -331,23 +463,37 @@ export class WebScreenMirror {
           }
         }
         this.nativeImgBusy = false;
+        if (this.active) {
+          const nextPreset = this.updateTier(options);
+          this.renderTimer = setTimeout(pollNativeFrame, nextPreset.nativePollMs);
+        }
       };
       img.onerror = () => {
+        this.slowStreak = Math.min(4, this.slowStreak + 1);
         this.nativeImgBusy = false;
+        if (this.active) {
+          const nextPreset = this.updateTier(options);
+          this.renderTimer = setTimeout(pollNativeFrame, nextPreset.nativePollMs);
+        }
       };
-      img.src = `${bridgeBaseUrl}/frame.jpg?t=${Date.now()}`;
+      const qInt = Math.round(preset.jpegQuality * 100);
+      img.src = `${bridgeBaseUrl}/frame.jpg?w=${preset.maxDim}&q=${qInt}&t=${startedAt}`;
     };
 
     pollNativeFrame();
-    this.renderTimer = setInterval(pollNativeFrame, 90);
 
     if (onBackupFrame) {
-      this.frameTimer = setInterval(() => {
+      const scheduleBackup = () => {
         if (!this.active || !this.canvas) return;
-        try {
-          onBackupFrame(this.canvas.toDataURL('image/jpeg', 0.45));
-        } catch {}
-      }, 250);
+        const preset = this.updateTier(options);
+        if (!options?.isCongested?.()) {
+          try {
+            onBackupFrame(this.canvas.toDataURL('image/jpeg', preset.jpegQuality));
+          } catch {}
+        }
+        this.frameTimer = setTimeout(scheduleBackup, preset.backupFrameMs);
+      };
+      this.frameTimer = setTimeout(scheduleBackup, initialPreset.backupFrameMs);
     }
 
     try {
@@ -364,12 +510,14 @@ export class WebScreenMirror {
   public stop() {
     this.active = false;
     this.nativeImgBusy = false;
+    this.slowStreak = 0;
+    this.currentTier = 'high';
     if (this.renderTimer) {
-      clearInterval(this.renderTimer);
+      clearTimeout(this.renderTimer);
       this.renderTimer = null;
     }
     if (this.frameTimer) {
-      clearInterval(this.frameTimer);
+      clearTimeout(this.frameTimer);
       this.frameTimer = null;
     }
     if (this.stream) {

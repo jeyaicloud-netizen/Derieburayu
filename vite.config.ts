@@ -60,6 +60,10 @@ export default defineConfig(() => {
               fs.copyFileSync(srcFile, destFile);
             }
           }
+          const apkSrc = path.resolve(__dirname, 'public', 'ussdcast-bridge.apk');
+          if (fs.existsSync(apkSrc)) {
+            fs.copyFileSync(apkSrc, path.resolve(distDir, 'ussdcast-bridge.apk'));
+          }
         },
       },
       VitePWA({
@@ -116,7 +120,7 @@ export default defineConfig(() => {
         workbox: {
           importScripts: ['/sw-actions.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /\.apk$/i],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

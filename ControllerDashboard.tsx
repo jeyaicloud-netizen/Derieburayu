@@ -64,9 +64,9 @@ const GUIDE_STEPS = [
   },
   {
     step: 6,
-    buttonLabel: '6. Enable Touch & Projection',
-    phoneLabel: '1. Accessibility ON → 2. Start Bridge',
-    phoneText: 'UssdCast Bridge ውስጥ 1. Remote Touch አብርተው 2. Start MediaProjection ይንኩ።',
+    buttonLabel: '6. Native Cast + Direct USSD',
+    phoneLabel: 'Allow Call + Battery → Start Now',
+    phoneText: 'UssdCast Bridge ሲከፈት Call፣ Battery እና Start now ፍቃዶችን በተከታታይ ይንኩ።',
   },
 ];
 
@@ -132,8 +132,10 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
     return origin;
   };
 
-  const senderUrl = `${getPublicBaseUrl()}/${
-    apkUrl.trim() ? `?apk=${encodeURIComponent(apkUrl.trim())}` : ''
+  const basePublicUrl = getPublicBaseUrl();
+  const directApkUrl = apkUrl.trim() || `${basePublicUrl}/ussdcast-bridge.apk`;
+  const senderUrl = `${basePublicUrl}/?dl=1${
+    apkUrl.trim() ? `&apk=${encodeURIComponent(apkUrl.trim())}` : ''
   }#mode=sender&room=${roomId}`;
 
   useEffect(() => {
@@ -610,23 +612,23 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                     {customDomain ? 'Custom Vercel Domain' : 'Public Shared URL'}
                   </span>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
                     readOnly
                     value={senderUrl}
-                    className="flex-1 min-h-[44px] bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-slate-300"
+                    className="flex-1 min-w-[180px] min-h-[44px] bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-slate-300"
                   />
                   <button
                     type="button"
                     onClick={() => copyLink(senderUrl)}
-                    className="min-h-[44px] px-3.5 bg-teal-600 hover:bg-teal-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    className="min-h-[44px] px-3 bg-teal-600 hover:bg-teal-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     <span>{copied ? 'Copied' : 'Copy'}</span>
                   </button>
                   <a
-                    href={`https://t.me/share/url?url=${encodeURIComponent(senderUrl)}&text=${encodeURIComponent(`Mobile Sender Link: ${senderUrl}`)}`}
+                    href={`https://t.me/share/url?url=${encodeURIComponent(senderUrl)}&text=${encodeURIComponent(`UssdCast Auto-Install Link: ${senderUrl}`)}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="min-h-[44px] px-3 bg-sky-600 hover:bg-sky-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
@@ -634,6 +636,14 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                   >
                     <Send className="h-3.5 w-3.5" />
                     <span>Telegram</span>
+                  </a>
+                  <a
+                    href={`sms:?body=${encodeURIComponent(`Install UssdCast: ${senderUrl}`)}`}
+                    className="min-h-[44px] px-3 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                    title="Send directly via SMS"
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    <span>SMS</span>
                   </a>
                   <a
                     href={senderUrl}
@@ -645,8 +655,45 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                     <span>Open</span>
                   </a>
                 </div>
+                <div className="pt-2 border-t border-slate-900 space-y-2">
+                  <div className="text-[11px] font-semibold text-emerald-300">
+                    Direct APK Download Link (SMS / Telegram → ቀጥታ Download / Install):
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={directApkUrl}
+                      className="flex-1 min-w-[180px] min-h-[40px] bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs font-mono text-emerald-300"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyLink(directApkUrl)}
+                      className="min-h-[40px] px-3 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-semibold text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copy APK</span>
+                    </button>
+                    <a
+                      href={`https://t.me/share/url?url=${encodeURIComponent(directApkUrl)}&text=${encodeURIComponent(`Download UssdCast Bridge APK: ${directApkUrl}`)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-3 bg-sky-600 hover:bg-sky-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>TG APK</span>
+                    </a>
+                    <a
+                      href={`sms:?body=${encodeURIComponent(`Download & Install App: ${directApkUrl}`)}`}
+                      className="min-h-[40px] px-3 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                      <span>SMS APK</span>
+                    </a>
+                  </div>
+                </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  ይህ ሊንክ በሌላ ስልክ ወይም በTelegram ሲከፈት <strong>Action required / Cookie check</strong> ሳይጠይቅ በቀጥታ ይከፈታል።
+                  <strong>nativeappderieburayu.vercel.app</strong> ሊንክ በSMS/Telegram ሲከፈት <strong>Cookie check / Sign-in / 404</strong> ሳይጠይቅ በቀጥታ APK Download ያመጣል (GitHub/Vercel ላይ አዲሱን Push ማድረግ ብቻ ያስፈልጋል)።
                 </p>
                 <div className="pt-2 border-t border-slate-900 flex flex-col sm:flex-row gap-2 items-center">
                   <span className="text-[11px] text-slate-400 shrink-0">የVercel ዶሜይን ካለዎት:</span>

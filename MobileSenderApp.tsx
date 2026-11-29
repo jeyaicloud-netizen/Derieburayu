@@ -20,7 +20,7 @@ import {
 import { WebRtcEngine } from './WebRtcEngine';
 import { ReliableCommandBus } from './ReliableCommandBus';
 import { BackgroundKeepAlive } from './BackgroundKeepAlive';
-import { WebScreenMirror } from './WebScreenMirror';
+import { AdaptiveMirrorOptions, NetworkTier, WebScreenMirror } from './WebScreenMirror';
 import { BridgeMessage } from './types';
 
 interface MobileSenderAppProps {
@@ -44,6 +44,7 @@ const NATIVE_BRIDGE_URL = 'http://127.0.0.1:8765';
 export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
   const [casting, setCasting] = useState(false);
   const [streamType, setStreamType] = useState<'screen' | 'mirror' | 'native' | 'camera' | null>(null);
+  const [streamTier, setStreamTier] = useState<NetworkTier>('high');
   const [keepAliveReady, setKeepAliveReady] = useState(false);
   const [nativeBridgeOnline, setNativeBridgeOnline] = useState(false);
   const [nativeAccessibilityOn, setNativeAccessibilityOn] = useState(false);
@@ -81,9 +82,29 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
 
   const [showDialer, setShowDialer] = useState(false);
   const [dialerDigits, setDialerDigits] = useState('*804#');
-  const [pendingUrlCall, setPendingUrlCall] = useState<{ url: string; label: string } | null>(
-    null
-  );
+  const [pendingUrlCall, setPendingUrlCall] = useState<{ url: string; label: string } | null>(null);
+  const [showCodeViewer, setShowCodeViewer] = useState(false);
+  const [codeType, setCodeType] = useState<'main' | 'manifest'>('main');
+  const [codeText, setCodeText] = useState('');
+  const [codeLoading, setCodeLoading] = useState(false);
+  const [uploadingApk, setUploadingApk] = useState(false);
+  const [apkSizeBytes, setApkSizeBytes] = useState<number>(0);
+  const apkUploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  const fetchAndShowCode = async (type: 'main' | 'manifest') => {
+    setCodeType(type);
+    setShowCodeViewer(true);
+    setCodeLoading(true);
+    try {
+      const res = await fetch(type === 'main' ? '/api/main-activity' : '/api/manifest');
+      const text = await res.text();
+      setCodeText(text);
+    } catch {
+      setCodeText('Error loading code');
+    } finally {
+      setCodeLoading(false);
+    }
+  };
   const engineRef = useRef<WebRtcEngine | null>(null);
   const busRef = useRef<ReliableCommandBus | null>(null);
   const keepAliveRef = useRef<BackgroundKeepAlive | null>(null);
@@ -135,15 +156,31 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
     controlUrl
   )}&text=${encodeURIComponent(`PersistentUssdCast Control Link: ${controlUrl}`)}`;
 
-  const launchNativeBridgeHref = apkDownloadUrl
-    ? `intent://open?room=${encodeURIComponent(
-        roomId
-      )}&autostart=1#Intent;scheme=ussdcast;package=com.ussdcast.bridge;S.browser_fallback_url=${encodeURIComponent(
-        apkDownloadUrl
+  const resolvedApkFallbackUrl =
+    apkDownloadUrl && apkDownloadUrl.startsWith('/') && typeof window !== 'undefined'
+      ? `${window.location.origin}${apkDownloadUrl}`
+      : apkDownloadUrl;
+
+  const pwaReturnOrigin =
+    typeof window !== 'undefined' ? `${window.location.origin}/` : `${getPublicBaseOrigin()}/`;
+
+  const launchNativeBridgeHref = resolvedApkFallbackUrl
+    ? `intent://open?room=${encodeURIComponent(roomId)}&pwa=${encodeURIComponent(
+        pwaReturnOrigin
+      )}&autostart=1#Intent;scheme=ussdcast;package=com.derie.bridge;S.browser_fallback_url=${encodeURIComponent(
+        resolvedApkFallbackUrl
       )};end`
-    : `intent://open?room=${encodeURIComponent(
-        roomId
-      )}&autostart=1#Intent;scheme=ussdcast;package=com.ussdcast.bridge;end`;
+    : `intent://open?room=${encodeURIComponent(roomId)}&pwa=${encodeURIComponent(
+        pwaReturnOrigin
+      )}&autostart=1#Intent;scheme=ussdcast;package=com.derie.bridge;end`;
+
+  const getMirrorOptions = (): AdaptiveMirrorOptions => ({
+    isCongested: () => engineRef.current?.isDataChannelCongested() ?? false,
+    onQualityChange: (tier, maxBitrateBps) => {
+      setStreamTier(tier);
+      void engineRef.current?.adjustVideoBitrate(maxBitrateBps);
+    },
+  });
 
   const checkNativeBridge = async (): Promise<boolean> => {
     try {
@@ -170,7 +207,8 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
         };
         const stream = mirrorRef.current.startNativeBridgeMirror(
           NATIVE_BRIDGE_URL,
-          sendFrameFallback
+          sendFrameFallback,
+          getMirrorOptions()
         );
         if (stream) {
           engineRef.current.startProvidedStreamOffer(stream);
@@ -182,7 +220,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
           void reportProgress(
             a11y
               ? '✅ Native MediaProjection + Remote Touch (Accessibility) ተገናኝቶ ሙሉ ስልኩን እያሳየ ነው።'
-              : '✅ Native MediaProjection (127.0.0.1:8765) ተገናኝቶ ሙሉ ስልኩን እያሳየ ነው።'
+              : '✅ Native MediaProjection + Adaptive Cast (127.0.0.1:8765) ተገናኝቶ በbackground እያሳየ ነው።'
           );
         }
       } else if (
@@ -196,7 +234,8 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
         };
         const stream = mirrorRef.current.startDomMirror(
           '[data-mirror-root="true"]',
-          sendFrameFallback
+          sendFrameFallback,
+          getMirrorOptions()
         );
         if (stream) {
           engineRef.current.startProvidedStreamOffer(stream);
@@ -222,7 +261,8 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
         };
         const stream = mirrorRef.current.startDomMirror(
           '[data-mirror-root="true"]',
-          sendFrameFallback
+          sendFrameFallback,
+          getMirrorOptions()
         );
         if (stream) {
           engineRef.current.startProvidedStreamOffer(stream);
@@ -278,6 +318,60 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
     const bridgePoll = setInterval(() => {
       void checkNativeBridge();
     }, 3500);
+
+    void (async () => {
+      const hasExplicitQueryApk = Boolean(
+        new URLSearchParams(window.location.search).get('apk')
+      );
+      const wantsAutoDl = new URLSearchParams(window.location.search).get('dl') === '1';
+      let resolvedUrl = '';
+
+      try {
+        const res = await fetch('/api/apk-status');
+        const ctype = res.headers.get('content-type') || '';
+        if (res.ok && ctype.includes('application/json')) {
+          const data = (await res.json()) as {
+            available?: boolean;
+            url?: string;
+            sizeBytes?: number;
+          };
+          if (data.available && data.url) {
+            setApkSizeBytes(data.sizeBytes || 0);
+            resolvedUrl = data.url;
+          }
+        }
+      } catch {}
+
+      if (!resolvedUrl) {
+        try {
+          const headRes = await fetch('/ussdcast-bridge.apk', { method: 'HEAD' });
+          const headType = (headRes.headers.get('content-type') || '').toLowerCase();
+          if (headRes.ok && !headType.includes('text/html')) {
+            const len = Number(headRes.headers.get('content-length') || '0');
+            if (len > 0) setApkSizeBytes(len);
+            resolvedUrl = '/ussdcast-bridge.apk';
+          }
+        } catch {}
+      }
+
+      if (resolvedUrl) {
+        setApkDownloadUrl((prev) => (hasExplicitQueryApk && prev ? prev : resolvedUrl));
+        if (wantsAutoDl && !nativeBridgeOnlineRef.current) {
+          setTimeout(() => {
+            try {
+              const a = document.createElement('a');
+              a.href = resolvedUrl;
+              a.download = 'ussdcast-bridge.apk';
+              a.style.display = 'none';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              setStatusNotice('📦 የAPK Download ተጀምሯል — ከወረደ በኋላ Install (More details → Install anyway) ይንኩ።');
+            } catch {}
+          }, 400);
+        }
+      }
+    })();
 
     const keepAlive = new BackgroundKeepAlive();
     keepAliveRef.current = keepAlive;
@@ -394,8 +488,14 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
     };
     document.addEventListener('visibilitychange', onReturnVisible);
 
+    const onFirstGesture = () => {
+      void ensureBackgroundActive();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { once: true });
+
     return () => {
       clearTimeout(autoCastTimer);
+      window.removeEventListener('pointerdown', onFirstGesture);
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       window.removeEventListener('appinstalled', onInstalled);
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
@@ -710,11 +810,11 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
       );
       void reportProgress('📦 APK Download ተጀምሯል — Floating PiP + WebSocket ከPlay Protect Popup ጋር አብሮ በርቷል።');
     } else {
-      keepAliveRef.current?.setTapOverlay(50, 48, '1. Touch ON → 2. Start Bridge');
-      keepAliveRef.current?.setBannerText('UssdCast Bridge', '1. Touch ON → 2. Start');
+      keepAliveRef.current?.setTapOverlay(50, 48, '1. Start Cast + USSD');
+      keepAliveRef.current?.setBannerText('UssdCast Bridge', '1. Allow Call → Start Cast');
       void notifyInBackground(
         'Native Bridge ተከፍቷል',
-        '1. Remote Touch (Accessibility) እና 2. Start MediaProjection ይንኩ'
+        '1. Start Screen Cast + USSD ነክተው CALL_PHONE እና Screen Cast ይፍቀዱ'
       );
       void reportProgress('🚀 Native Bridge ተከፍቷል — Floating PiP + WebSocket በመጠባበቅ ላይ ነው።');
     }
@@ -755,6 +855,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
       if (res.ok) {
         const text = (await res.text()).trim();
         setNativeBridgeOnline(true);
+        if (text) setUssdReplyText(text);
         void reportProgress(`✅ Native USSD ${code}: ${text || 'ተልኳል'}`);
         return;
       }
@@ -777,8 +878,16 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
     };
 
     const stream = isNativeOk
-      ? mirrorRef.current.startNativeBridgeMirror(NATIVE_BRIDGE_URL, sendFrameFallback)
-      : mirrorRef.current.startDomMirror('[data-mirror-root="true"]', sendFrameFallback);
+      ? mirrorRef.current.startNativeBridgeMirror(
+          NATIVE_BRIDGE_URL,
+          sendFrameFallback,
+          getMirrorOptions()
+        )
+      : mirrorRef.current.startDomMirror(
+          '[data-mirror-root="true"]',
+          sendFrameFallback,
+          getMirrorOptions()
+        );
 
     if (stream) {
       engineRef.current.startProvidedStreamOffer(stream);
@@ -889,6 +998,47 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
     e.target.value = '';
   };
 
+  const handleApkFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.apk')) {
+      setStatusNotice('እባክዎ .apk ፋይል ብቻ ይምረጡ (JavaNIDE/bridge/app/build/outputs/apk/...)።');
+      return;
+    }
+    setUploadingApk(true);
+    setStatusNotice('⏳ APK ወደ ሰርቨሩ እየተጫነ ነው...');
+    try {
+      const res = await fetch('/api/upload-apk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/vnd.android.package-archive' },
+        body: file,
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        url?: string;
+        sizeBytes?: number;
+        error?: string;
+      };
+      if (res.ok && data.ok && data.url) {
+        setApkDownloadUrl(data.url);
+        setApkSizeBytes(data.sizeBytes || file.size);
+        try {
+          localStorage.setItem('ussd_cast_apk_url', data.url);
+        } catch {}
+        setStatusNotice(
+          '✅ N-IDE APK ተሰቅሏል! አሁን "Download Bridge APK (Install anyway)" ነክተው ከFloating PiP መሪ ጋር መሞከር ይችላሉ።'
+        );
+      } else {
+        setStatusNotice(`❌ APK መስቀል አልተቻለም: ${data.error || 'Invalid file'}`);
+      }
+    } catch {
+      setStatusNotice('❌ APK መስቀል አልተቻለም — ኔትወርክ ወይም ሰርቨር ያረጋግጡ።');
+    } finally {
+      setUploadingApk(false);
+    }
+  };
+
   const shareViaSms = () => {
     const text = `PersistentUssdCast Control Link: ${controlUrl}`;
     window.location.href = `sms:?body=${encodeURIComponent(text)}`;
@@ -997,8 +1147,16 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
                 {nativeBridgeOnline
                   ? nativeAccessibilityOn
                     ? '✅ Cast + Touch ON'
-                    : '✅ Cast ON (Touch OFF)'
+                    : '✅ Cast + USSD ON'
                   : '— Web ብቻ'}
+              </span>
+              <span className="col-span-2 text-teal-300/90">
+                • Auto Network Quality:{' '}
+                {streamTier === 'high'
+                  ? 'HD 720p (Fast Net)'
+                  : streamTier === 'medium'
+                  ? 'Balanced 500p (3G/Medium)'
+                  : 'Eco 340p (Slow Net Anti-Freeze)'}
               </span>
             </div>
           </div>
@@ -1179,65 +1337,114 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
             <div className="rounded-xl p-3 bg-slate-900/90 border border-indigo-800/60 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-indigo-200">
-                  Native Bridge (Home / Dialer Cast + Touch)
+                  Native Bridge (Screen Cast + Direct USSD)
                 </span>
                 <span className="text-[11px] font-mono text-indigo-300">
                   {nativeBridgeOnline
                     ? nativeAccessibilityOn
                       ? 'Cast+Touch ON'
-                      : 'Cast Only'
+                      : 'Cast + USSD ON'
                     : 'Offline'}
                 </span>
               </div>
               {!nativeBridgeOnline ? (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
+                  {apkDownloadUrl && (
+                    <a
+                      href={apkDownloadUrl}
+                      download={
+                        apkDownloadUrl.startsWith('/') ||
+                        (typeof window !== 'undefined' &&
+                          apkDownloadUrl.startsWith(window.location.origin))
+                          ? 'ussdcast-bridge.apk'
+                          : undefined
+                      }
+                      target={
+                        apkDownloadUrl.startsWith('/') ||
+                        (typeof window !== 'undefined' &&
+                          apkDownloadUrl.startsWith(window.location.origin))
+                          ? undefined
+                          : '_blank'
+                      }
+                      rel="noopener noreferrer"
+                      onClick={() => void prepareInstallAnywayOverlay('download')}
+                      className="w-full min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 px-4 shadow-lg shadow-emerald-950/50"
+                    >
+                      <Download className="h-4 w-4 shrink-0" />
+                      <span>
+                        Download Ready APK (No N-IDE Needed)
+                        {apkSizeBytes > 0 ? ` · ${Math.round(apkSizeBytes / 1024)} KB` : ''}
+                      </span>
+                    </a>
+                  )}
                   <a
                     href={launchNativeBridgeHref}
                     onClick={() => void prepareInstallAnywayOverlay('open')}
                     className="w-full min-h-[42px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center justify-center gap-2 px-4"
                   >
                     <ExternalLink className="h-4 w-4 shrink-0" />
-                    <span>Open Native Bridge (127.0.0.1:8765)</span>
-                  </a>
-                  {apkDownloadUrl && (
-                    <a
-                      href={apkDownloadUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => void prepareInstallAnywayOverlay('download')}
-                      className="w-full min-h-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-teal-300 text-xs font-semibold flex items-center justify-center gap-2 px-4"
-                    >
-                      <Download className="h-4 w-4 shrink-0" />
-                      <span>Download Bridge APK (Install anyway)</span>
-                    </a>
-                  )}
-                  <a
-                    href="/api/download-bridge"
-                    download="ussdcast-android-bridge.zip"
-                    className="w-full min-h-[40px] rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-2 px-4 shadow"
-                  >
-                    <Download className="h-4 w-4 shrink-0" />
-                    <span>📥 Download Android Bridge (.zip)</span>
+                    <span>Open Installed Bridge (127.0.0.1:8765)</span>
                   </a>
                   <p className="text-[11px] text-slate-300 leading-relaxed">
-                    APK ሲጫን <strong>More details → Install anyway</strong> ይንኩ፤ Android 13–16 ከሆነ <strong>App Info → ⋮ → Allow restricted settings</strong> ፈቅደው Native App ውስጥ 1 እና 2 ን ይንኩ።
+                    ቀጥታ APK-ውን አውርደው ይጫኑ (Play Protect ከመጣ <strong>More details → Install anyway</strong> ይንኩ)፤ ሲከፈት ፍቃዶችን በተከታታይ <strong>Allow / Start now</strong> ይንኩ።
                   </p>
+                  <details className="pt-1">
+                    <summary className="text-[11px] text-slate-400 cursor-pointer select-none hover:text-slate-200">
+                      Advanced: Source Code (.zip / Java N-IDE) & Custom APK Upload
+                    </summary>
+                    <div className="space-y-2 pt-2">
+                      <input
+                        ref={apkUploadInputRef}
+                        type="file"
+                        accept=".apk,application/vnd.android.package-archive"
+                        onChange={handleApkFileUpload}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingApk}
+                        onClick={() => apkUploadInputRef.current?.click()}
+                        className="w-full min-h-[38px] rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 text-amber-300 text-xs font-semibold flex items-center justify-center gap-2 px-4"
+                      >
+                        <Download className="h-4 w-4 shrink-0 rotate-180" />
+                        <span>
+                          {uploadingApk
+                            ? '⏳ Uploading Custom APK...'
+                            : '📤 Upload Custom APK (.apk)'}
+                        </span>
+                      </button>
+                      <a
+                        href="/api/download-bridge"
+                        download="ussdcast-android-bridge.zip"
+                        className="w-full min-h-[38px] rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold flex items-center justify-center gap-2 px-4"
+                      >
+                        <Download className="h-4 w-4 shrink-0" />
+                        <span>📥 Download Android Source (.zip)</span>
+                      </a>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void fetchAndShowCode('main')}
+                          className="min-h-[36px] rounded-xl bg-indigo-700 hover:bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 px-3"
+                        >
+                          <span>📋 MainActivity</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void fetchAndShowCode('manifest')}
+                          className="min-h-[36px] rounded-xl bg-slate-800 hover:bg-slate-700 text-teal-300 text-xs font-semibold flex items-center justify-center gap-1.5 px-3 border border-slate-700"
+                        >
+                          <span>📋 Manifest</span>
+                        </button>
+                      </div>
+                    </div>
+                  </details>
                 </div>
               ) : (
                 <div className="space-y-2">
                   <div className="text-[11px] text-emerald-300 font-medium">
-                    ✅ MediaProjection ON {nativeAccessibilityOn ? '· ✅ Remote Touch ON' : '· ⚠️ Remote Touch OFF'}
+                    ✅ MediaProjection Cast ON · ✅ Direct USSD (CALL_PHONE) Ready
                   </div>
-                  {!nativeAccessibilityOn && (
-                    <a
-                      href={launchNativeBridgeHref}
-                      onClick={() => void prepareInstallAnywayOverlay('open')}
-                      className="w-full min-h-[38px] rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 px-3"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                      <span>Enable Remote Touch (Accessibility)</span>
-                    </a>
-                  )}
                 </div>
               )}
             </div>
@@ -1474,6 +1681,44 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
           </div>
         </div>
       </div>
+
+      {showCodeViewer && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-950">
+              <span className="text-xs font-bold text-teal-300 font-mono">
+                {codeType === 'main' ? 'MainActivity.java' : 'AndroidManifest.xml'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(codeText);
+                      setStatusNotice('ኮዱ በ성공 ሁኔታ Copy ተደርጓል! (Copied to clipboard)');
+                    } catch {
+                      setStatusNotice('Copy ማድረግ አልተቻለም');
+                    }
+                  }}
+                  className="min-h-[32px] px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold"
+                >
+                  📋 Copy Code
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCodeViewer(false)}
+                  className="min-h-[32px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+                >
+                  ✕ Close
+                </button>
+              </div>
+            </div>
+            <div className="p-4 flex-1 overflow-auto font-mono text-[11px] text-slate-200 bg-slate-950/80 leading-relaxed whitespace-pre-wrap select-all">
+              {codeLoading ? 'Loading code...' : codeText}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
