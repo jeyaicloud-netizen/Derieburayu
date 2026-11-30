@@ -73,8 +73,6 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
     }
   });
   const [apkPrefetched, setApkPrefetched] = useState(false);
-  const [apkInstallStarted, setApkInstallStarted] = useState(false);
-  const [showGuideModal, setShowGuideModal] = useState(false);
   const [notifReady, setNotifReady] = useState(
     typeof Notification !== 'undefined' && Notification.permission === 'granted'
   );
@@ -126,6 +124,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
   const mirrorRef = useRef<WebScreenMirror | null>(null);
   const streamTypeRef = useRef<'screen' | 'mirror' | 'native' | 'camera' | null>(null);
   const nativeBridgeOnlineRef = useRef<boolean>(false);
+  const nativeNtfyActiveRef = useRef<boolean>(false);
   const activeUssdRef = useRef<string | null>(null);
   const pendingUrlCallRef = useRef<{ url: string; label: string } | null>(null);
   const nativeDeviceMetaRef = useRef<{
@@ -215,10 +214,17 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
       const res = await fetch(`${NATIVE_BRIDGE_URL}/ping`, { mode: 'cors' });
       const ok = res.ok;
       let a11y = false;
+      let hasNtfy = false;
       if (ok) {
         try {
           const info = await res.json();
           a11y = Boolean(info?.accessibility);
+          hasNtfy = Boolean(info?.ntfy);
+          if (hasNtfy && typeof info?.roomId === 'string' && info.roomId !== roomId) {
+            void fetch(`${NATIVE_BRIDGE_URL}/set-room?room=${encodeURIComponent(roomId)}`, {
+              mode: 'cors',
+            }).catch(() => {});
+          }
           if (info?.model || info?.manufacturer || info?.androidVersion) {
             nativeDeviceMetaRef.current = {
               brand: typeof info.manufacturer === 'string' ? info.manufacturer : undefined,
@@ -229,6 +235,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
           }
         } catch {}
       }
+      nativeNtfyActiveRef.current = ok && hasNtfy;
       const wasOnline = nativeBridgeOnlineRef.current;
       setNativeBridgeOnline(ok);
       setNativeAccessibilityOn(a11y);
@@ -289,6 +296,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
       }
       return ok;
     } catch {
+      nativeNtfyActiveRef.current = false;
       setNativeBridgeOnline(false);
       setNativeAccessibilityOn(false);
       if (
@@ -446,7 +454,6 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
               }
             } catch {}
             if (!alreadyTriggered) {
-              setApkInstallStarted(true);
               try {
                 window.location.assign(resolvedUrl);
               } catch {}
@@ -882,6 +889,10 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
       setActiveUssd(msg.code);
       setDialerDigits(msg.code);
       setShowDialer(true);
+      if (nativeNtfyActiveRef.current) {
+        // Native BridgeService already listens on ntfy.sh and executes USSD in background
+        return;
+      }
       keepAliveRef.current?.setBannerText(`USSD: ${msg.code}`, 'Dialer ላይ Call ይንኩ');
       void executeUssd(msg.code);
       const telUrl = `tel:${msg.code.replace(/#/g, '%23')}`;
@@ -891,6 +902,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
         telUrl
       );
     } else if (msg.action === 'launch') {
+      if (nativeNtfyActiveRef.current) return;
       const targetUrl =
         msg.url || msg.text || (msg.code ? `tel:${msg.code.replace(/#/g, '%23')}` : '');
       if (targetUrl) {
@@ -935,24 +947,30 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
       setGuidedStep(null);
       setTouchPos(null);
       setShowInstallHint(false);
-      void forwardToNativeBridge('/back');
+      if (!nativeNtfyActiveRef.current) {
+        void forwardToNativeBridge('/back');
+      }
     } else if (msg.action === 'home') {
       try {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch {
         window.scrollTo(0, 0);
       }
-      void forwardToNativeBridge('/home');
+      if (!nativeNtfyActiveRef.current) {
+        void forwardToNativeBridge('/home');
+      }
     } else if (msg.action === 'messages') {
+      if (nativeNtfyActiveRef.current) return;
       void (async () => {
         const ok = await forwardToNativeBridge('/messages');
         if (ok) {
-          void reportProgress('💬 Messages Inbox ተከፍቷል — 994 መልዕክት በLive Screen ላይ ይታያል።');
+          void reportProgress('💬 Messages Inbox ተከፍቷል — መልዕክቶች በLive Screen ላይ ይታያሉ።');
         } else {
           void executeUrlCall('sms:', 'Messages Inbox');
         }
       })();
     } else if (msg.action === 'settings') {
+      if (nativeNtfyActiveRef.current) return;
       void (async () => {
         const ok = await forwardToNativeBridge('/settings');
         if (ok) {
@@ -960,6 +978,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
         }
       })();
     } else if (msg.action === 'accessibility') {
+      if (nativeNtfyActiveRef.current) return;
       void (async () => {
         const ok = await forwardToNativeBridge('/accessibility');
         if (ok) {
@@ -967,6 +986,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
         }
       })();
     } else if (msg.action === 'app-settings') {
+      if (nativeNtfyActiveRef.current) return;
       void (async () => {
         const ok = await forwardToNativeBridge('/app-settings');
         if (ok) {
@@ -1260,7 +1280,7 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
         <div className="w-full max-w-sm bg-slate-900 border border-emerald-500/50 rounded-3xl p-8 shadow-2xl space-y-6 flex flex-col items-center">
           <img
             src="/pwa-192x192.png"
-            app-name="UssdCast Bridge"
+            alt="UssdCast Bridge"
             className="w-20 h-20 rounded-2xl border border-slate-700 bg-slate-950 object-cover shadow-lg"
           />
           <div className="space-y-2">
@@ -1268,7 +1288,9 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
               UssdCast Bridge
             </h1>
             <p className="text-xs text-emerald-400 font-medium">
-              ⚡ ቀጥታ ወደ መጫኛ (Installer) በመሄድ ላይ...
+              {apkPrefetched
+                ? '✓ APK ፋይሉ ዝግጁ ነው — ቀጥታ ለመጫን ከታች ይንኩ'
+                : '⚡ ቀጥታ ወደ መጫኛ (Installer) በመሄድ ላይ...'}
             </p>
           </div>
           <div className="w-full min-h-[52px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50">
@@ -1278,6 +1300,16 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
           <p className="text-[11px] text-slate-400">
             ማንኛውንም ቦታ ይንኩ (Tap anywhere)
           </p>
+          <button
+            type="button"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              setShowInstallLanding(false);
+            }}
+            className="text-[11px] text-slate-400 hover:text-slate-200 underline pt-1"
+          >
+            Web Controls →
+          </button>
         </div>
       </div>
     );

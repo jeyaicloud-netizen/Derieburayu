@@ -7,6 +7,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
@@ -24,7 +25,10 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
@@ -34,23 +38,37 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 1001;
     private static final int REQ_PERMISSIONS = 1002;
     private static final int REQ_BATTERY_OPT = 1003;
+    private static final String PREFS_NAME = "ussdcast_prefs";
+    private static final String PREF_ROOM_ID = "room_id";
+    private static final String DEFAULT_ROOM_ID = "demo1234";
     private static final String DEFAULT_PWA_URL = "https://nativeappderieburayu.vercel.app/#mode=sender&room=";
 
     private TextView statusText;
@@ -74,11 +92,27 @@ public class MainActivity extends Activity {
 
         roomInput = new EditText(this);
         roomInput.setHint("Room ID (e.g. demo1234)");
-        roomInput.setText("demo1234");
+        roomInput.setText(loadSavedRoomId());
         roomInput.setSingleLine(true);
+        roomInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String val = s != null ? s.toString().trim() : "";
+                if (!val.isEmpty()) {
+                    saveRoomId(val);
+                    BridgeService.updateRoomId(MainActivity.this, val);
+                }
+            }
+        });
 
         Button startBtn = new Button(this);
-        startBtn.setText("1. Auto Setup + Entire Screen Cast");
+        startBtn.setText("1. Auto Setup + Background Cast");
         startBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -88,7 +122,7 @@ public class MainActivity extends Activity {
         });
 
         Button openWebBtn = new Button(this);
-        openWebBtn.setText("2. Open Web PWA (Sender)");
+        openWebBtn.setText("2. Open Web PWA (Optional)");
         openWebBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -116,7 +150,6 @@ public class MainActivity extends Activity {
         handleIncomingIntent(getIntent());
         refreshStatus();
 
-        // Automatically start chained permission onboarding on launch if not yet active
         if (!BridgeService.isProjectionActive() && !chainInProgress) {
             new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                 @Override
@@ -142,6 +175,27 @@ public class MainActivity extends Activity {
         handleIncomingIntent(intent);
     }
 
+    private String loadSavedRoomId() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String saved = prefs.getString(PREF_ROOM_ID, DEFAULT_ROOM_ID);
+        return (saved == null || saved.trim().isEmpty()) ? DEFAULT_ROOM_ID : saved.trim();
+    }
+
+    private void saveRoomId(String room) {
+        if (room == null || room.trim().isEmpty()) return;
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(PREF_ROOM_ID, room.trim())
+                .apply();
+    }
+
+    private String getActiveRoomId() {
+        String val = roomInput != null ? roomInput.getText().toString().trim() : "";
+        if (val.isEmpty()) val = loadSavedRoomId();
+        saveRoomId(val);
+        return val;
+    }
+
     private void handleIncomingIntent(Intent intent) {
         if (intent == null) return;
         Uri data = intent.getData();
@@ -149,7 +203,10 @@ public class MainActivity extends Activity {
             launchedFromWeb = true;
             String room = data.getQueryParameter("room");
             if (room != null && !room.trim().isEmpty()) {
-                roomInput.setText(room.trim());
+                String clean = room.trim();
+                saveRoomId(clean);
+                roomInput.setText(clean);
+                BridgeService.updateRoomId(this, clean);
             }
             String pwa = data.getQueryParameter("pwa");
             if (pwa != null && (pwa.startsWith("https://") || pwa.startsWith("http://"))) {
@@ -173,17 +230,17 @@ public class MainActivity extends Activity {
         boolean callGranted = checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
         boolean batExempt = isBatteryOptimizationIgnored();
         if (statusText != null) {
-            statusText.setText("UssdCast Bridge (Background USSD + Adaptive Cast)\n"
+            statusText.setText("UssdCast Bridge v1.0.5 (100% Background · No PWA Needed)\n"
+                    + "Room ID: " + getActiveRoomId() + "\n"
                     + "Screen Cast: " + (projOn ? "BACKGROUND ACTIVE" : "NEEDS START NOW") + "\n"
-                    + "USSD Service: " + (svcOn ? "RUNNING IN BACKGROUND" : "STOPPED") + "\n"
+                    + "Background Bus (ntfy): " + (svcOn ? "RUNNING IN BACKGROUND" : "STOPPED") + "\n"
                     + "Direct USSD (CALL_PHONE): " + (callGranted ? "PERMANENTLY GRANTED" : "NEEDS ALLOW") + "\n"
                     + "Battery Unrestricted: " + (batExempt ? "PERMANENTLY EXEMPT" : "NEEDS ALLOW"));
         }
     }
 
     private void openSenderPwa() {
-        String room = roomInput.getText().toString().trim();
-        if (room.isEmpty()) room = "demo1234";
+        String room = getActiveRoomId();
         String base = customPwaBase != null ? customPwaBase : DEFAULT_PWA_URL;
         String target;
         if (base.contains("#mode=sender&room=")) {
@@ -228,7 +285,6 @@ public class MainActivity extends Activity {
                 startActivityForResult(batIntent, REQ_BATTERY_OPT);
                 return;
             } catch (Throwable ignored) {
-                // Fallback directly to MediaProjection if device blocks direct battery prompt
             }
         }
         launchMediaProjectionPrompt();
@@ -263,12 +319,9 @@ public class MainActivity extends Activity {
 
     private void finishOnboardingAndMoveBackground() {
         refreshStatus();
+        moveTaskToBack(true);
         if (launchedFromWeb) {
-            moveTaskToBack(true);
             finish();
-        } else {
-            openSenderPwa();
-            moveTaskToBack(true);
         }
     }
 
@@ -291,10 +344,12 @@ public class MainActivity extends Activity {
         }
         if (requestCode == REQ_MEDIA_PROJECTION) {
             chainInProgress = false;
+            String room = getActiveRoomId();
             if (resultCode == RESULT_OK && data != null) {
                 Intent svc = new Intent(this, BridgeService.class);
                 svc.putExtra("resultCode", resultCode);
                 svc.putExtra("data", data);
+                svc.putExtra("roomId", room);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(svc);
                 } else {
@@ -302,14 +357,14 @@ public class MainActivity extends Activity {
                 }
                 finishOnboardingAndMoveBackground();
             } else if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
-                // Start USSD-only background service even if screen cast prompt was canceled
                 Intent svc = new Intent(this, BridgeService.class);
+                svc.putExtra("roomId", room);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(svc);
                 } else {
                     startService(svc);
                 }
-                refreshStatus();
+                finishOnboardingAndMoveBackground();
             } else {
                 refreshStatus();
             }
@@ -319,17 +374,47 @@ public class MainActivity extends Activity {
     public static class BridgeService extends Service {
         private static final String CHANNEL_ID = "ussdcast_bridge_channel";
         private static final int PORT = 8765;
+        private static final String NTFY_BASE = "https://ntfy.sh";
+        private static final String TOPIC_PREFIX = "tinybridge_v1_";
 
         private static volatile boolean serviceRunning = false;
         private static volatile boolean projectionActive = false;
+        private static volatile String activeRoomId = DEFAULT_ROOM_ID;
+        private static volatile BridgeService instanceRef = null;
 
         private volatile boolean running = false;
+        private volatile boolean ntfyLoopStarted = false;
+        private volatile boolean framePusherStarted = false;
         private volatile byte[] latestJpeg = null;
-        private volatile int targetMaxWidth = 540;
-        private volatile int targetQuality = 55;
+        private volatile int targetMaxWidth = 420;
+        private volatile int targetQuality = 48;
         private volatile long lastEncodeMs = 0L;
         private volatile int lastEncodedWidth = 0;
         private volatile int lastEncodedQuality = 0;
+        private volatile long lastLocalFramePollMs = 0L;
+        private volatile long forceFrameBurstUntilMs = 0L;
+        private volatile long lastNtfyFrameSentMs = 0L;
+        private volatile long lastPushedFrameSig = 0L;
+        private volatile HttpURLConnection activeNtfyStreamConn = null;
+
+        private final Random random = new Random();
+        private final ExecutorService cmdExecutor = Executors.newCachedThreadPool();
+        private final Set<String> sentIds = Collections.newSetFromMap(
+                Collections.synchronizedMap(new LinkedHashMap<String, Boolean>(256, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                        return size() > 200;
+                    }
+                })
+        );
+        private final Set<String> receivedIds = Collections.newSetFromMap(
+                Collections.synchronizedMap(new LinkedHashMap<String, Boolean>(256, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                        return size() > 200;
+                    }
+                })
+        );
 
         public static boolean isProjectionActive() {
             return projectionActive;
@@ -339,32 +424,69 @@ public class MainActivity extends Activity {
             return serviceRunning;
         }
 
+        public static void updateRoomId(android.content.Context ctx, String newRoom) {
+            if (newRoom == null || newRoom.trim().isEmpty()) return;
+            String clean = newRoom.trim();
+            ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_ROOM_ID, clean)
+                    .apply();
+            if (!clean.equals(activeRoomId)) {
+                activeRoomId = clean;
+                BridgeService svc = instanceRef;
+                if (svc != null) {
+                    svc.reconnectNtfyStream();
+                    svc.cmdExecutor.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            svc.postDeviceInfo();
+                        }
+                    });
+                }
+            }
+        }
+
         private ServerSocket serverSocket;
         private MediaProjection mediaProjection;
         private VirtualDisplay virtualDisplay;
         private ImageReader imageReader;
         private Handler mainHandler;
         private PowerManager.WakeLock wakeLock;
+        private int screenW = 0;
+        private int screenH = 0;
 
         @Override
         public void onCreate() {
             super.onCreate();
+            instanceRef = this;
             mainHandler = new Handler(Looper.getMainLooper());
             createNotificationChannel();
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String saved = prefs.getString(PREF_ROOM_ID, DEFAULT_ROOM_ID);
+            if (saved != null && !saved.trim().isEmpty()) {
+                activeRoomId = saved.trim();
+            }
         }
 
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
             serviceRunning = true;
+            instanceRef = this;
             Notification notification = buildNotification();
             startForeground(101, notification);
             acquireWakeLock();
 
-            if (intent != null && (mediaProjection == null || !projectionActive)) {
-                int resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED);
-                Intent data = (Intent) intent.getParcelableExtra("data");
-                if (resultCode == Activity.RESULT_OK && data != null) {
-                    startProjection(resultCode, data);
+            if (intent != null) {
+                String intentRoom = intent.getStringExtra("roomId");
+                if (intentRoom != null && !intentRoom.trim().isEmpty()) {
+                    updateRoomId(this, intentRoom.trim());
+                }
+                if (mediaProjection == null || !projectionActive) {
+                    int resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED);
+                    Intent data = (Intent) intent.getParcelableExtra("data");
+                    if (resultCode == Activity.RESULT_OK && data != null) {
+                        startProjection(resultCode, data);
+                    }
                 }
             }
 
@@ -377,7 +499,48 @@ public class MainActivity extends Activity {
                     }
                 }, "BridgeHttpThread").start();
             }
+
+            if (!ntfyLoopStarted) {
+                ntfyLoopStarted = true;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        runNtfyListener();
+                    }
+                }, "BridgeNtfyListener").start();
+            }
+
+            if (!framePusherStarted) {
+                framePusherStarted = true;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        runBackgroundFramePusher();
+                    }
+                }, "BridgeBgFramePusher").start();
+            }
+
+            cmdExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    postDeviceInfo();
+                    postUssdResult("🔗 Native BridgeService በጀርባ (Background) ተገናኝቷል · Room: " + activeRoomId);
+                    if (projectionActive) {
+                        triggerFrameBurst(3000L);
+                    }
+                }
+            });
+
             return START_STICKY;
+        }
+
+        private void reconnectNtfyStream() {
+            HttpURLConnection conn = activeNtfyStreamConn;
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {}
+            }
         }
 
         private void acquireWakeLock() {
@@ -424,6 +587,8 @@ public class MainActivity extends Activity {
                 if (dm.widthPixels > 0) rawW = dm.widthPixels;
                 if (dm.heightPixels > 0) rawH = dm.heightPixels;
             }
+            screenW = rawW;
+            screenH = rawH;
             final int width = Math.max(360, rawW > 0 ? rawW / 2 : 540);
             final int height = Math.max(640, rawH > 0 ? rawH / 2 : 960);
             int density = dm.densityDpi > 0 ? dm.densityDpi : 320;
@@ -441,7 +606,7 @@ public class MainActivity extends Activity {
                         int reqW = targetMaxWidth;
                         int reqQ = targetQuality;
                         boolean settingsChanged = (reqW != lastEncodedWidth || reqQ != lastEncodedQuality);
-                        if (!settingsChanged && (now - lastEncodeMs) < 75L) {
+                        if (!settingsChanged && (now - lastEncodeMs) < 90L) {
                             return;
                         }
                         lastEncodeMs = now;
@@ -495,6 +660,369 @@ public class MainActivity extends Activity {
             );
         }
 
+        private void triggerFrameBurst(long durationMs) {
+            long until = System.currentTimeMillis() + durationMs;
+            if (until > forceFrameBurstUntilMs) {
+                forceFrameBurstUntilMs = until;
+            }
+        }
+
+        private void runNtfyListener() {
+            while (running) {
+                String streamRoom = activeRoomId;
+                HttpURLConnection conn = null;
+                try {
+                    URL url = new URL(NTFY_BASE + "/" + TOPIC_PREFIX + Uri.encode(streamRoom) + "/json?since=now");
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(95000);
+                    activeNtfyStreamConn = conn;
+
+                    int status = conn.getResponseCode();
+                    if (status >= 200 && status < 300) {
+                        BufferedReader reader = new BufferedReader(
+                                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+                        );
+                        String line;
+                        while (running && streamRoom.equals(activeRoomId) && (line = reader.readLine()) != null) {
+                            line = line.trim();
+                            if (line.isEmpty()) continue;
+                            handleNtfyLine(line);
+                        }
+                        try { reader.close(); } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    activeNtfyStreamConn = null;
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                    }
+                }
+                if (running) {
+                    try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
+                }
+            }
+        }
+
+        private void handleNtfyLine(String line) {
+            try {
+                JSONObject env = new JSONObject(line);
+                if (!"message".equals(env.optString("event"))) return;
+                if (env.has("attachment")) return;
+
+                String rawMsg = env.optString("message", "");
+                if (!rawMsg.startsWith("{")) return;
+
+                final JSONObject msg = new JSONObject(rawMsg);
+                final String id = msg.optString("id", "");
+                final String action = msg.optString("action", "");
+                if (id.isEmpty() || action.isEmpty()) return;
+                if ("ack".equals(action) || "ussd-result".equals(action) || "device-info".equals(action) || "screenshot".equals(action)) {
+                    return;
+                }
+                if (sentIds.contains(id)) return;
+                synchronized (receivedIds) {
+                    if (receivedIds.contains(id)) {
+                        cmdExecutor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                postNtfyAck(id);
+                            }
+                        });
+                        return;
+                    }
+                    receivedIds.add(id);
+                }
+
+                cmdExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        postNtfyAck(id);
+                        handleRemoteCommand(msg);
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        private void handleRemoteCommand(JSONObject msg) {
+            String action = msg.optString("action", "");
+            try {
+                if ("ussd".equals(action)) {
+                    String code = msg.optString("code", "").trim();
+                    if (!code.isEmpty()) {
+                        executeUssdAndReport(code);
+                    }
+                } else if ("home".equals(action)) {
+                    openHomeScreen();
+                    postUssdResult("🏠 Home Screen ተከፍቷል።");
+                    triggerFrameBurst(2500L);
+                } else if ("back".equals(action)) {
+                    postUssdResult("↩️ Back (Accessibility ስለሌለ በLive Screen ላይ Manual ይንኩ)።");
+                } else if ("messages".equals(action)) {
+                    openMessagesApp();
+                    postUssdResult("💬 Messages Inbox ተከፍቷል — በLive Screen ላይ ይታያል።");
+                    triggerFrameBurst(4500L);
+                } else if ("settings".equals(action)) {
+                    openSystemAction(Settings.ACTION_SETTINGS);
+                    postUssdResult("⚙️ Android Settings ተከፍቷል።");
+                    triggerFrameBurst(3000L);
+                } else if ("accessibility".equals(action)) {
+                    openSystemAction(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                    postUssdResult("♿ Accessibility Settings ተከፍቷል።");
+                    triggerFrameBurst(3000L);
+                } else if ("app-settings".equals(action)) {
+                    openAppDetailsSettings();
+                    postUssdResult("🔐 App Info Settings ተከፍቷል።");
+                    triggerFrameBurst(3000L);
+                } else if ("launch".equals(action)) {
+                    String url = msg.optString("url", "").trim();
+                    if (url.isEmpty()) {
+                        String code = msg.optString("code", "").trim();
+                        if (!code.isEmpty()) url = "tel:" + code;
+                    }
+                    if (!url.isEmpty()) {
+                        launchUrlNatively(url);
+                    }
+                } else if ("cast".equals(action)) {
+                    postDeviceInfo();
+                    if (projectionActive) {
+                        triggerFrameBurst(4000L);
+                        pushLatestFrameToNtfy(true);
+                        postUssdResult("📡 Native Background Cast Frame ተልኳል።");
+                    } else {
+                        postUssdResult("⚠️ MediaProjection ስክሪን ካስት ስልኩ ላይ ገና አልተጀመረም።");
+                    }
+                }
+            } catch (Throwable t) {
+                postUssdResult("⚠️ Command error (" + action + "): " + t.getMessage());
+            }
+        }
+
+        private void launchUrlNatively(String rawUrl) {
+            try {
+                if (rawUrl.startsWith("tel:")) {
+                    String digits = Uri.decode(rawUrl.substring(4));
+                    if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                        if (digits.startsWith("*") || digits.endsWith("#")) {
+                            executeUssdAndReport(digits);
+                            return;
+                        }
+                        Intent callIntent = new Intent(Intent.ACTION_CALL, Uri.fromParts("tel", digits, null));
+                        callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(callIntent);
+                        postUssdResult("📞 Background Call ተጀምሯል: " + digits);
+                        triggerFrameBurst(4500L);
+                        return;
+                    }
+                }
+                Intent intent;
+                if (rawUrl.startsWith("intent:")) {
+                    intent = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME);
+                } else {
+                    intent = new Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl));
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                postUssdResult("🔗 Native Launch ተከፍቷል: " + rawUrl);
+                triggerFrameBurst(3500L);
+            } catch (Throwable t) {
+                postUssdResult("⚠️ Launch failed: " + t.getMessage());
+            }
+        }
+
+        private void executeUssdAndReport(String code) {
+            postUssdResult("⏳ Native Background USSD " + code + " እየተላከ ነው...");
+            String result = executeUssdBlocking(code);
+            if (result != null && result.startsWith("USSD_API_FAIL:")) {
+                String reason = result.substring("USSD_API_FAIL:".length());
+                if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                    try {
+                        Intent callIntent = new Intent(Intent.ACTION_CALL, Uri.fromParts("tel", code, null));
+                        callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(callIntent);
+                        postUssdResult("📞 Direct Dialer Call (" + code + ") ተጀምሯል [" + reason + "] — የቴሌኮም መልሱን በLive Screen ላይ ይመልከቱ!");
+                        triggerFrameBurst(6500L);
+                        return;
+                    } catch (Throwable t) {
+                        postUssdResult("❌ USSD + Direct Call failed (" + reason + "): " + t.getMessage());
+                        return;
+                    }
+                }
+                postUssdResult("⚠️ USSD " + code + " failed (" + reason + ") — CALL_PHONE ፍቃድ ይፈልጋል።");
+                return;
+            }
+            postUssdResult("✅ USSD " + code + " ውጤት:\n" + result);
+            triggerFrameBurst(2500L);
+        }
+
+        private void runBackgroundFramePusher() {
+            while (running) {
+                try {
+                    long now = System.currentTimeMillis();
+                    boolean chromeStreamingLocally = (now - lastLocalFramePollMs) < 4500L;
+                    if (projectionActive && !chromeStreamingLocally) {
+                        boolean inBurst = now < forceFrameBurstUntilMs;
+                        long minInterval = inBurst ? 850L : 2200L;
+                        if ((now - lastNtfyFrameSentMs) >= minInterval) {
+                            pushLatestFrameToNtfy(inBurst);
+                        }
+                    }
+                    Thread.sleep(650L);
+                } catch (Throwable ignored) {
+                    try { Thread.sleep(1000L); } catch (InterruptedException ignored2) {}
+                }
+            }
+        }
+
+        private void pushLatestFrameToNtfy(boolean force) {
+            byte[] jpeg = latestJpeg;
+            if (jpeg == null || jpeg.length < 128) return;
+            long sig = computeFrameSignature(jpeg);
+            long now = System.currentTimeMillis();
+            if (!force && sig == lastPushedFrameSig && (now - lastNtfyFrameSentMs) < 12000L) {
+                return;
+            }
+            lastPushedFrameSig = sig;
+            lastNtfyFrameSentMs = now;
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(NTFY_BASE + "/" + TOPIC_PREFIX + Uri.encode(activeRoomId));
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("PUT");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(12000);
+                conn.setRequestProperty("Filename", "bgframe.jpg");
+                conn.setRequestProperty("Content-Type", "image/jpeg");
+                OutputStream os = conn.getOutputStream();
+                os.write(jpeg);
+                os.flush();
+                os.close();
+                conn.getResponseCode();
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        private long computeFrameSignature(byte[] data) {
+            long h = data.length * 31L;
+            int step = Math.max(1, data.length / 48);
+            for (int i = 0; i < data.length; i += step) {
+                h = h * 131L + (data[i] & 0xFF);
+            }
+            return h;
+        }
+
+        private void postNtfyAck(String cmdId) {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("id", cmdId);
+                obj.put("action", "ack");
+                obj.put("ts", System.currentTimeMillis());
+                sendRawJsonToNtfy(obj.toString());
+            } catch (Throwable ignored) {}
+        }
+
+        private void postUssdResult(String text) {
+            try {
+                String msgId = "nat_" + System.currentTimeMillis() + "_" + (1000 + random.nextInt(9000));
+                sentIds.add(msgId);
+                JSONObject obj = new JSONObject();
+                obj.put("id", msgId);
+                obj.put("action", "ussd-result");
+                obj.put("text", text);
+                obj.put("ts", System.currentTimeMillis());
+                sendRawJsonToNtfy(obj.toString());
+            } catch (Throwable ignored) {}
+        }
+
+        private void postDeviceInfo() {
+            try {
+                String msgId = "dev_" + System.currentTimeMillis() + "_" + (1000 + random.nextInt(9000));
+                sentIds.add(msgId);
+                JSONObject info = new JSONObject();
+                info.put("brand", Build.MANUFACTURER);
+                info.put("model", Build.MODEL);
+                info.put("androidVersion", Build.VERSION.RELEASE);
+                info.put("nativeBridge", true);
+                if (screenW > 0 && screenH > 0) {
+                    info.put("screen", screenW + "x" + screenH);
+                }
+
+                JSONObject obj = new JSONObject();
+                obj.put("id", msgId);
+                obj.put("action", "device-info");
+                obj.put("deviceInfo", info);
+                obj.put("ts", System.currentTimeMillis());
+                sendRawJsonToNtfy(obj.toString());
+            } catch (Throwable ignored) {}
+        }
+
+        private void sendRawJsonToNtfy(String jsonBody) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(NTFY_BASE + "/" + TOPIC_PREFIX + Uri.encode(activeRoomId));
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                OutputStream os = conn.getOutputStream();
+                os.write(bytes);
+                os.flush();
+                os.close();
+                conn.getResponseCode();
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        private void openHomeScreen() {
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(home);
+        }
+
+        private void openSystemAction(String settingsAction) {
+            Intent intent = new Intent(settingsAction);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(intent);
+            } catch (Throwable ignored) {}
+        }
+
+        private void openAppDetailsSettings() {
+            Intent appInfo = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            appInfo.setData(Uri.parse("package:" + getPackageName()));
+            appInfo.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(appInfo);
+            } catch (Throwable ignored) {}
+        }
+
+        private void openMessagesApp() {
+            Intent smsIntent = new Intent(Intent.ACTION_MAIN);
+            smsIntent.addCategory(Intent.CATEGORY_APP_MESSAGING);
+            smsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(smsIntent);
+            } catch (Throwable ignored) {
+                Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse("sms:"));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(fallback);
+            }
+        }
+
         private void runHttpServer() {
             try {
                 serverSocket = new ServerSocket(PORT, 16, InetAddress.getByName("127.0.0.1"));
@@ -535,7 +1063,8 @@ public class MainActivity extends Activity {
                         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
                         batOk = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
                     }
-                    String json = "{\"ok\":true,\"projection\":" + (mediaProjection != null)
+                    String json = "{\"ok\":true,\"ntfy\":true,\"roomId\":\"" + safeJson(activeRoomId) + "\""
+                            + ",\"projection\":" + (mediaProjection != null)
                             + ",\"callPhone\":" + callOk
                             + ",\"batteryIgnored\":" + batOk
                             + ",\"accessibility\":false"
@@ -543,7 +1072,14 @@ public class MainActivity extends Activity {
                             + ",\"model\":\"" + safeJson(Build.MODEL) + "\""
                             + ",\"androidVersion\":\"" + safeJson(Build.VERSION.RELEASE) + "\"}";
                     writeText(out, 200, "application/json", json);
+                } else if (path.startsWith("/set-room")) {
+                    String newRoom = extractQueryParam(path, "room");
+                    if (!newRoom.isEmpty()) {
+                        updateRoomId(this, newRoom);
+                    }
+                    writeText(out, 200, "application/json", "{\"ok\":true,\"roomId\":\"" + safeJson(activeRoomId) + "\"}");
                 } else if (path.startsWith("/frame.jpg")) {
+                    lastLocalFramePollMs = System.currentTimeMillis();
                     String qParam = extractQueryParam(path, "q");
                     String wParam = extractQueryParam(path, "w");
                     if (!qParam.isEmpty()) {
@@ -565,49 +1101,37 @@ public class MainActivity extends Activity {
                         writeText(out, 503, "text/plain", "Waiting for frame");
                     }
                 } else if (path.startsWith("/home")) {
-                    Intent home = new Intent(Intent.ACTION_MAIN);
-                    home.addCategory(Intent.CATEGORY_HOME);
-                    home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(home);
+                    openHomeScreen();
                     writeText(out, 200, "application/json", "{\"ok\":true}");
                 } else if (path.startsWith("/settings")) {
-                    Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
-                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        startActivity(settingsIntent);
-                    } catch (Throwable ignored) {}
+                    openSystemAction(Settings.ACTION_SETTINGS);
                     writeText(out, 200, "application/json", "{\"ok\":true}");
                 } else if (path.startsWith("/accessibility")) {
-                    Intent a11y = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                    a11y.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        startActivity(a11y);
-                    } catch (Throwable ignored) {}
+                    openSystemAction(Settings.ACTION_ACCESSIBILITY_SETTINGS);
                     writeText(out, 200, "application/json", "{\"ok\":true}");
                 } else if (path.startsWith("/app-settings")) {
-                    Intent appInfo = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                    appInfo.setData(Uri.parse("package:" + getPackageName()));
-                    appInfo.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        startActivity(appInfo);
-                    } catch (Throwable ignored) {}
+                    openAppDetailsSettings();
                     writeText(out, 200, "application/json", "{\"ok\":true}");
                 } else if (path.startsWith("/messages")) {
-                    Intent smsIntent = new Intent(Intent.ACTION_MAIN);
-                    smsIntent.addCategory(Intent.CATEGORY_APP_MESSAGING);
-                    smsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        startActivity(smsIntent);
-                    } catch (Throwable ignored) {
-                        Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse("sms:"));
-                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(fallback);
-                    }
+                    openMessagesApp();
                     writeText(out, 200, "application/json", "{\"ok\":true}");
                 } else if (path.startsWith("/ussd")) {
                     String code = extractQueryParam(path, "code");
                     String result = executeUssdBlocking(code);
-                    writeText(out, 200, "text/plain", result);
+                    if (result != null && result.startsWith("USSD_API_FAIL:")) {
+                        String reason = result.substring("USSD_API_FAIL:".length());
+                        if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                            Intent callIntent = new Intent(Intent.ACTION_CALL, Uri.fromParts("tel", code, null));
+                            callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(callIntent);
+                            triggerFrameBurst(5500L);
+                            writeText(out, 200, "text/plain", "Direct Dialer Call started (" + reason + ")");
+                            return;
+                        }
+                        writeText(out, 200, "text/plain", "USSD failed (" + reason + ")");
+                    } else {
+                        writeText(out, 200, "text/plain", result);
+                    }
                 } else {
                     writeText(out, 200, "application/json", "{\"ok\":false,\"mode\":\"cast-ussd-only\"}");
                 }
@@ -621,7 +1145,31 @@ public class MainActivity extends Activity {
             if (tm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 return "USSD API requires Android 8+";
             }
-            final String[] responseHolder = new String[]{"USSD request timed out (20s)"};
+
+            String firstAttempt = trySendUssdOnce(tm, code);
+            if (firstAttempt != null && !firstAttempt.startsWith("USSD_API_FAIL:")) {
+                return firstAttempt;
+            }
+
+            try {
+                int defaultVoiceSub = SubscriptionManager.getDefaultVoiceSubscriptionId();
+                if (defaultVoiceSub != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    TelephonyManager subTm = tm.createForSubscriptionId(defaultVoiceSub);
+                    if (subTm != null && subTm != tm) {
+                        String secondAttempt = trySendUssdOnce(subTm, code);
+                        if (secondAttempt != null && !secondAttempt.startsWith("USSD_API_FAIL:")) {
+                            return secondAttempt;
+                        }
+                        if (secondAttempt != null) return secondAttempt;
+                    }
+                }
+            } catch (Throwable ignored) {}
+
+            return firstAttempt != null ? firstAttempt : "USSD_API_FAIL:TIMEOUT";
+        }
+
+        private String trySendUssdOnce(TelephonyManager tm, String code) {
+            final String[] responseHolder = new String[]{"USSD_API_FAIL:TIMEOUT_20S"};
             final CountDownLatch latch = new CountDownLatch(1);
             try {
                 tm.sendUssdRequest(code, new TelephonyManager.UssdResponseCallback() {
@@ -635,8 +1183,8 @@ public class MainActivity extends Activity {
                     public void onReceiveUssdResponseFailed(TelephonyManager telephonyManager, String request, int failureCode) {
                         String reason = failureCode == -1 ? "TELEPHONY_USSD_ERROR"
                                 : failureCode == -2 ? "USSD_RETURN_FAILURE"
-                                : "code " + failureCode;
-                        responseHolder[0] = "USSD failed (" + reason + ")";
+                                : "code_" + failureCode;
+                        responseHolder[0] = "USSD_API_FAIL:" + reason;
                         latch.countDown();
                     }
                 }, mainHandler);
@@ -644,7 +1192,7 @@ public class MainActivity extends Activity {
             } catch (SecurityException se) {
                 return "CALL_PHONE permission not granted";
             } catch (Throwable t) {
-                return "Error: " + t.getMessage();
+                return "USSD_API_FAIL:" + t.getMessage();
             }
             return responseHolder[0];
         }
@@ -704,7 +1252,7 @@ public class MainActivity extends Activity {
             Notification.Builder b = new Notification.Builder(this, CHANNEL_ID);
             b.setOnlyAlertOnce(true);
             return b.setContentTitle("UssdCast Bridge")
-                    .setContentText("Background USSD + Adaptive Cast Ready")
+                    .setContentText("Background USSD + Live Screen (" + activeRoomId + ")")
                     .setSmallIcon(android.R.drawable.ic_dialog_info)
                     .setOngoing(true)
                     .build();
@@ -715,6 +1263,9 @@ public class MainActivity extends Activity {
             running = false;
             serviceRunning = false;
             projectionActive = false;
+            instanceRef = null;
+            reconnectNtfyStream();
+            cmdExecutor.shutdownNow();
             try {
                 if (wakeLock != null && wakeLock.isHeld()) {
                     wakeLock.release();

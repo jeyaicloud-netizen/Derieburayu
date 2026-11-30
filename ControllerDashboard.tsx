@@ -151,6 +151,15 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
         setDeviceInfo(msg.deviceInfo);
         return;
       }
+      if (msg?.action === 'screenshot' && typeof msg.screenshotUrl === 'string') {
+        if (msg.label === 'bgframe') {
+          setFallbackFrameUrl(msg.screenshotUrl);
+        } else {
+          setPinnedScreenshotUrl(msg.screenshotUrl);
+          setRemoteResult((prev) => `📷 Dialer/USSD screenshot received!\n${prev}`);
+        }
+        return;
+      }
       if (msg && msg.text) {
         const time = new Date().toLocaleTimeString([], {
           hour: '2-digit',
@@ -915,12 +924,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      void sendUrlCall(
-                        'intent:#Intent;action=android.settings.SETTINGS;end',
-                        'Android Settings'
-                      )
-                    }
+                    onClick={() => void sendNativeAction('settings')}
                     className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-slate-200"
                   >
                     ⚙️ Settings
@@ -1071,8 +1075,8 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
 
                 <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1 text-slate-400">
                   <p className="font-bold text-slate-200">ℹ️ የሲስተም መረጃ (System Status):</p>
-                  <p>• Build: UssdCast Bridge v1.0.4 (Zero Play Protect)</p>
-                  <p>• Target: Android 8–16 (MediaProjection + USSD Bridge)</p>
+                  <p>• Build: UssdCast Bridge v1.0.5 (Background Ntfy + MediaProjection + USSD)</p>
+                  <p>• Target: Android 8–16 (No PWA Stay-Open Required)</p>
                 </div>
               </div>
 

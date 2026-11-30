@@ -31,7 +31,25 @@ export class ReliableCommandBus {
   private handleEnvelopeText(raw: string) {
     try {
       const env = JSON.parse(raw);
-      if (env.event === 'message' && typeof env.message === 'string') {
+      if (env.event !== 'message') return;
+      if (
+        env.attachment &&
+        env.attachment.name === 'bgframe.jpg' &&
+        typeof env.attachment.url === 'string'
+      ) {
+        this.handleIncomingMessage(
+          {
+            id: typeof env.id === 'string' ? env.id : 'bg_' + Date.now(),
+            action: 'screenshot',
+            screenshotUrl: env.attachment.url,
+            label: 'bgframe',
+            ts: typeof env.time === 'number' ? env.time * 1000 : Date.now(),
+          },
+          false
+        );
+        return;
+      }
+      if (typeof env.message === 'string') {
         const msg: BridgeMessage = JSON.parse(env.message);
         this.handleIncomingMessage(msg, true);
       }
