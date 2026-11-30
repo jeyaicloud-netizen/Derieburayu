@@ -14,6 +14,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -44,6 +45,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONObject;
@@ -60,11 +62,14 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
@@ -81,15 +86,100 @@ public class MainActivity extends Activity {
     private static final String PREFS_NAME = "ussdcast_prefs";
     private static final String PREF_ROOM_ID = "room_id";
     private static final String PREF_SETUP_DONE = "setup_done";
+    private static final String PREF_CACHED_LOGS = "cached_logs";
     private static final String DEFAULT_ROOM_ID = "demo1234";
     private static final String DEFAULT_PWA_URL = "https://nativeappderieburayu.vercel.app/#mode=sender&room=";
 
+    private static volatile MainActivity activeInstance = null;
+    private static final List<String> recentLogs = Collections.synchronizedList(new ArrayList<String>());
+
     private TextView statusText;
     private EditText roomInput;
+    private TextView logView;
+    private ScrollView logScrollView;
     private boolean launchedFromWeb = false;
     private boolean chainInProgress = false;
     private boolean overlayPromptShown = false;
     private String customPwaBase = null;
+
+    public static void appendLog(final String log) {
+        if (log == null || log.trim().isEmpty()) return;
+        SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.US);
+        final String entry = "[" + sdf.format(new Date()) + "] " + log.trim();
+        synchronized (recentLogs) {
+            recentLogs.add(entry);
+            while (recentLogs.size() > 50) {
+                recentLogs.remove(0);
+            }
+        }
+
+        final MainActivity act = activeInstance;
+        if (act != null) {
+            act.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (act.logView != null) {
+                        act.logView.setText(act.getCombinedLogs());
+                        if (act.logScrollView != null) {
+                            act.logScrollView.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    act.logScrollView.fullScroll(View.FOCUS_DOWN);
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+            act.saveLogsToPrefs();
+        }
+    }
+
+    private void saveLogsToPrefs() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            synchronized (recentLogs) {
+                for (int i = Math.max(0, recentLogs.size() - 25); i < recentLogs.size(); i++) {
+                    sb.append(recentLogs.get(i)).append("\n---\n");
+                }
+            }
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_CACHED_LOGS, sb.toString())
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private void loadLogsFromPrefs() {
+        if (!recentLogs.isEmpty()) return;
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String saved = prefs.getString(PREF_CACHED_LOGS, null);
+            if (saved != null && !saved.trim().isEmpty()) {
+                String[] items = saved.split("\n---\n");
+                for (String item : items) {
+                    if (item != null && !item.trim().isEmpty()) {
+                        recentLogs.add(item.trim());
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private String getCombinedLogs() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (recentLogs) {
+            if (recentLogs.isEmpty()) {
+                return "እስካሁን የመጣ USSD ውጤት የለም (No USSD results received yet).\n\n"
+                        + "• ከController ላይ *804# ሲላክ ወይም ከላይ ያሉትን ቁልፎች ሲነኩ ውጤቱ እዚህ በቀጥታ ይታያል!\n"
+                        + "• Results will appear here automatically in real time.";
+            }
+            for (String item : recentLogs) {
+                sb.append(item).append("\n\n");
+            }
+        }
+        return sb.toString();
+    }
 
     public static class BootReceiver extends BroadcastReceiver {
         @Override
@@ -117,19 +207,26 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = this;
+        loadLogsFromPrefs();
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setGravity(Gravity.CENTER);
-        layout.setPadding(48, 48, 48, 48);
+        layout.setPadding(32, 32, 32, 32);
+        layout.setBackgroundColor(0xFF0F172A);
 
         statusText = new TextView(this);
-        statusText.setTextSize(14f);
-        statusText.setPadding(0, 0, 0, 24);
+        statusText.setTextSize(13f);
+        statusText.setTextColor(0xFFE2E8F0);
+        statusText.setPadding(0, 0, 0, 16);
 
         roomInput = new EditText(this);
         roomInput.setHint("Room ID (e.g. demo1234)");
         roomInput.setText(loadSavedRoomId());
+        roomInput.setTextColor(0xFF38BDF8);
+        roomInput.setHintTextColor(0xFF64748B);
+        roomInput.setBackgroundColor(0xFF1E293B);
+        roomInput.setPadding(24, 16, 24, 16);
         roomInput.setSingleLine(true);
         roomInput.addTextChangedListener(new TextWatcher() {
             @Override
@@ -148,8 +245,16 @@ public class MainActivity extends Activity {
             }
         });
 
+        LinearLayout topBtnRow = new LinearLayout(this);
+        topBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        topBtnRow.setPadding(0, 12, 0, 8);
+
         Button startBtn = new Button(this);
-        startBtn.setText("1. Grant Permissions + Background Mode");
+        startBtn.setText("1. Start / Allow");
+        startBtn.setTextSize(11f);
+        LinearLayout.LayoutParams btnP1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        btnP1.setMargins(0, 0, 8, 0);
+        startBtn.setLayoutParams(btnP1);
         startBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -160,7 +265,11 @@ public class MainActivity extends Activity {
         });
 
         Button openWebBtn = new Button(this);
-        openWebBtn.setText("2. Open Web PWA (Optional)");
+        openWebBtn.setText("2. Open PWA");
+        openWebBtn.setTextSize(11f);
+        LinearLayout.LayoutParams btnP2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        btnP2.setMargins(8, 0, 8, 0);
+        openWebBtn.setLayoutParams(btnP2);
         openWebBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -169,7 +278,11 @@ public class MainActivity extends Activity {
         });
 
         Button stopBtn = new Button(this);
-        stopBtn.setText("Stop Bridge");
+        stopBtn.setText("Stop");
+        stopBtn.setTextSize(11f);
+        LinearLayout.LayoutParams btnP3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f);
+        btnP3.setMargins(8, 0, 0, 0);
+        stopBtn.setLayoutParams(btnP3);
         stopBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -178,11 +291,79 @@ public class MainActivity extends Activity {
             }
         });
 
+        topBtnRow.addView(startBtn);
+        topBtnRow.addView(openWebBtn);
+        topBtnRow.addView(stopBtn);
+
+        LinearLayout ussdBtnRow = new LinearLayout(this);
+        ussdBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        ussdBtnRow.setPadding(0, 4, 0, 12);
+
+        Button dial804Btn = new Button(this);
+        dial804Btn.setText("Dial *804#");
+        dial804Btn.setTextSize(11f);
+        dial804Btn.setLayoutParams(btnP1);
+        dial804Btn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerUssdExecution("*804#");
+            }
+        });
+
+        Button dial111Btn = new Button(this);
+        dial111Btn.setText("Dial *111#");
+        dial111Btn.setTextSize(11f);
+        dial111Btn.setLayoutParams(btnP2);
+        dial111Btn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerUssdExecution("*111#");
+            }
+        });
+
+        Button clearBtn = new Button(this);
+        clearBtn.setText("Clear Log");
+        clearBtn.setTextSize(11f);
+        clearBtn.setLayoutParams(btnP3);
+        clearBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                recentLogs.clear();
+                saveLogsToPrefs();
+                if (logView != null) logView.setText(getCombinedLogs());
+            }
+        });
+
+        ussdBtnRow.addView(dial804Btn);
+        ussdBtnRow.addView(dial111Btn);
+        ussdBtnRow.addView(clearBtn);
+
+        TextView logTitle = new TextView(this);
+        logTitle.setText("Live USSD Output & Native Logs (የUSSD ውጤት እዚህ ይታያል):");
+        logTitle.setTextSize(12f);
+        logTitle.setTextColor(0xFF94A3B8);
+        logTitle.setPadding(0, 8, 0, 8);
+
+        logScrollView = new ScrollView(this);
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f
+        );
+        logScrollView.setLayoutParams(scrollParams);
+        logScrollView.setBackgroundColor(0xFF020617);
+        logScrollView.setPadding(24, 24, 24, 24);
+
+        logView = new TextView(this);
+        logView.setTextSize(12f);
+        logView.setTextColor(0xFF34D399);
+        logView.setText(getCombinedLogs());
+        logScrollView.addView(logView);
+
         layout.addView(statusText);
         layout.addView(roomInput);
-        layout.addView(startBtn);
-        layout.addView(openWebBtn);
-        layout.addView(stopBtn);
+        layout.addView(topBtnRow);
+        layout.addView(ussdBtnRow);
+        layout.addView(logTitle);
+        layout.addView(logScrollView);
         setContentView(layout);
 
         handleIncomingIntent(getIntent());
@@ -200,10 +381,63 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void triggerUssdExecution(final String code) {
+        appendLog("⏳ Manual Dial: " + code + "...");
+        BridgeService svc = BridgeService.instanceRef;
+        if (svc != null) {
+            svc.cmdExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    BridgeService currentSvc = BridgeService.instanceRef;
+                    if (currentSvc != null) {
+                        currentSvc.executeUssdAndReport(code);
+                    }
+                }
+            });
+        } else {
+            Intent svcIntent = new Intent(this, BridgeService.class);
+            svcIntent.putExtra("roomId", getActiveRoomId());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svcIntent);
+            } else {
+                startService(svcIntent);
+            }
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    BridgeService runningSvc = BridgeService.instanceRef;
+                    if (runningSvc != null) {
+                        runningSvc.cmdExecutor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                BridgeService currentSvc = BridgeService.instanceRef;
+                                if (currentSvc != null) {
+                                    currentSvc.executeUssdAndReport(code);
+                                }
+                            }
+                        });
+                    }
+                }
+            }, 800);
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        activeInstance = this;
+        if (logView != null) {
+            logView.setText(getCombinedLogs());
+        }
         refreshStatus();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -284,13 +518,13 @@ public class MainActivity extends Activity {
         boolean batExempt = isBatteryOptimizationIgnored();
         boolean overlayOk = canDrawOverlaysSafe();
         if (statusText != null) {
-            statusText.setText("UssdCast Bridge v1.0.6 (Auto Background USSD + Cast)\n"
+            statusText.setText("UssdCast Bridge v1.0.6 (Live Native + Web Output)\n"
                     + "Room ID: " + getActiveRoomId() + "\n"
                     + "Screen Cast: " + (projOn ? "BACKGROUND ACTIVE" : "NEEDS 1-TAP START") + "\n"
-                    + "Auto Background Bus: " + (svcOn ? "RUNNING FOREVER" : "STARTING...") + "\n"
-                    + "Direct USSD (Phone): " + (callGranted ? "GRANTED" : "NEEDS ALLOW") + "\n"
-                    + "Battery Unrestricted: " + (batExempt ? "GRANTED" : "NEEDS ALLOW") + "\n"
-                    + "Background Launch (Overlay): " + (overlayOk ? "GRANTED" : "RECOMMENDED"));
+                    + "Auto Background Bus: " + (svcOn ? "RUNNING" : "STOPPED") + "\n"
+                    + "Direct USSD: " + (callGranted ? "GRANTED" : "NEEDS ALLOW") + "\n"
+                    + "Battery: " + (batExempt ? "UNRESTRICTED" : "NEEDS ALLOW") + "\n"
+                    + "Overlay: " + (overlayOk ? "GRANTED" : "RECOMMENDED"));
         }
     }
 
@@ -448,10 +682,10 @@ public class MainActivity extends Activity {
         private static final String NTFY_BASE = "https://ntfy.sh";
         private static final String TOPIC_PREFIX = "tinybridge_v1_";
 
+        public static volatile BridgeService instanceRef = null;
         private static volatile boolean serviceRunning = false;
         private static volatile boolean projectionActive = false;
         private static volatile String activeRoomId = DEFAULT_ROOM_ID;
-        private static volatile BridgeService instanceRef = null;
 
         private volatile boolean running = false;
         private volatile boolean ntfyLoopStarted = false;
@@ -470,7 +704,7 @@ public class MainActivity extends Activity {
         private volatile HttpURLConnection activeNtfyStreamConn = null;
 
         private final Random random = new Random();
-        private final ExecutorService cmdExecutor = Executors.newCachedThreadPool();
+        public final ExecutorService cmdExecutor = Executors.newCachedThreadPool();
         private final Set<String> sentIds = Collections.newSetFromMap(
                 Collections.synchronizedMap(new LinkedHashMap<String, Boolean>(256, 0.75f, true) {
                     @Override
@@ -598,8 +832,8 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     postDeviceInfo();
-                    postUssdResult("🔗 Native Background Bridge ዝግጁ ነው (No PWA Needed) · Room: " + activeRoomId
-                            + (projectionActive ? " · Screen Cast ON" : " · USSD Background ON"));
+                    postUssdResult("🔗 Native Bridge ዝግጁ ነው · Room: " + activeRoomId
+                            + (projectionActive ? " · Cast ON" : " · USSD ON"));
                     if (projectionActive) {
                         triggerFrameBurst(3000L);
                     }
@@ -894,7 +1128,7 @@ public class MainActivity extends Activity {
                     postUssdResult("↩️ Back (Accessibility ስለሌለ በLive Screen ላይ Manual ይንኩ)።");
                 } else if ("messages".equals(action)) {
                     openMessagesApp();
-                    postUssdResult("💬 Messages Inbox ተከፍቷል — በLive Screen ላይ ይታያል።");
+                    postUssdResult("💬 Messages App ተከፍቷል — በLive Screen ላይ ይታያል።");
                     triggerFrameBurst(5000L);
                 } else if ("settings".equals(action)) {
                     openSystemAction(Settings.ACTION_SETTINGS);
@@ -970,8 +1204,9 @@ public class MainActivity extends Activity {
             }
         }
 
-        private void executeUssdAndReport(String code) {
-            postUssdResult("⏳ Native Background USSD " + code + " እየተላከ ነው...");
+        public void executeUssdAndReport(String code) {
+            MainActivity.appendLog("⏳ Executing USSD: " + code);
+            postUssdResult("⏳ Native USSD " + code + " እየተላከ ነው...");
             String result = executeUssdBlocking(code);
             if (result != null && result.startsWith("USSD_API_FAIL:")) {
                 String reason = result.substring("USSD_API_FAIL:".length());
@@ -980,7 +1215,7 @@ public class MainActivity extends Activity {
                         Intent callIntent = new Intent(Intent.ACTION_CALL, Uri.fromParts("tel", code, null));
                         callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                         startActivity(callIntent);
-                        postUssdResult("📞 Auto Direct Call (" + code + ") ተደውሏል [" + reason + "] — መልሱን በLive Screen ላይ ይመልከቱ!");
+                        postUssdResult("📞 Auto Call (" + code + ") ተደውሏል [" + reason + "] — መልሱን በስክሪኑ ላይ ይመልከቱ!");
                         triggerFrameBurst(7000L);
                         return;
                     } catch (Throwable t) {
@@ -1066,7 +1301,8 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
-        private void postUssdResult(String text) {
+        public void postUssdResult(String text) {
+            MainActivity.appendLog(text);
             try {
                 String msgId = "nat_" + System.currentTimeMillis() + "_" + (1000 + random.nextInt(9000));
                 sentIds.add(msgId);
