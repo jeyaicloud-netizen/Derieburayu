@@ -20,12 +20,14 @@ import {
   Monitor,
   RefreshCw,
   Send,
+  Settings,
+  ShieldCheck,
   Smartphone,
 } from 'lucide-react';
 import { WebRtcEngine } from './WebRtcEngine';
 import { ReliableCommandBus } from './ReliableCommandBus';
 import { TinyAppBridge } from './TinyAppBridge';
-import { BridgeMessage } from './types';
+import { BridgeMessage, DeviceInfo } from './types';
 
 interface ControllerDashboardProps {
   roomId: string;
@@ -94,6 +96,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
   const [remoteResult, setRemoteResult] = useState<string>(
     'Waiting for mobile phone connection...'
   );
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
   const [tinyNotes, setTinyNotes] = useState<string>('');
 
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -120,6 +123,8 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
     }
   });
 
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+
   const getPublicBaseUrl = () => {
     if (customDomain.trim()) {
       return customDomain.trim().replace(/\/+$/, '');
@@ -134,7 +139,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
 
   const basePublicUrl = getPublicBaseUrl();
   const directApkUrl = apkUrl.trim() || `${basePublicUrl}/ussdcast-bridge.apk`;
-  const senderUrl = `${basePublicUrl}/?dl=1${
+  const senderUrl = `${basePublicUrl}/?install=1${
     apkUrl.trim() ? `&apk=${encodeURIComponent(apkUrl.trim())}` : ''
   }#mode=sender&room=${roomId}`;
 
@@ -142,6 +147,10 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
     TinyAppBridge.setRoomId(roomId);
 
     const bus = new ReliableCommandBus(roomId, (msg) => {
+      if (msg?.action === 'device-info' && msg.deviceInfo) {
+        setDeviceInfo(msg.deviceInfo);
+        return;
+      }
       if (msg && msg.text) {
         const time = new Date().toLocaleTimeString([], {
           hour: '2-digit',
@@ -224,7 +233,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
   };
 
   const sendNativeAction = async (
-    action: 'back' | 'home' | 'autoclick',
+    action: 'back' | 'home' | 'messages' | 'autoclick' | 'settings' | 'accessibility' | 'app-settings',
     enabled?: boolean
   ) => {
     if (!busRef.current) return;
@@ -358,6 +367,41 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
     } catch {}
   };
 
+  const shareApkFile = async () => {
+    try {
+      const fetchUrl = apkUrl.trim() || '/ussdcast-bridge.apk';
+      const res = await fetch(fetchUrl);
+      if (!res.ok) throw new Error('Fetch failed');
+      const blob = await res.blob();
+      const file = new File([blob], 'ussdcast-bridge.apk', {
+        type: 'application/vnd.android.package-archive',
+      });
+      const nav = navigator as Navigator & {
+        canShare?: (data: { files?: File[] }) => boolean;
+        share?: (data: { files?: File[]; title?: string }) => Promise<void>;
+      };
+      if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        await nav.share({
+          files: [file],
+          title: 'UssdCast Bridge',
+        });
+        setRemoteResult((prev) => `Shared ussdcast-bridge.apk file directly\n${prev}`);
+        return;
+      }
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = 'ussdcast-bridge.apk';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+      setRemoteResult((prev) => `Saved ussdcast-bridge.apk (drop it directly in Telegram chat for 0 Chrome Open)\n${prev}`);
+    } catch {
+      window.location.assign(directApkUrl);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-8 flex flex-col items-center">
       <div className="w-full max-w-6xl bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col gap-6">
@@ -367,11 +411,25 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
               <Monitor className="h-6 w-6 text-teal-400 shrink-0" />
               <span className="truncate">Unified Controller Dashboard</span>
             </h1>
-            <div className="flex items-center gap-2 text-xs text-slate-400 mt-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1">
               <span>Room</span>
               <code className="text-teal-400 font-mono tabular-nums">{roomId}</code>
               <span aria-hidden="true">·</span>
               <span>{peerConnected ? 'Peer Connected' : 'Listening via ntfy + PeerJS'}</span>
+              {deviceInfo && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-emerald-300 font-medium">
+                    📱 {[deviceInfo.brand, deviceInfo.model].filter(Boolean).join(' ') || 'Android'}
+                    {deviceInfo.androidVersion ? ` (Android ${deviceInfo.androidVersion})` : ''}
+                    {typeof deviceInfo.batteryPct === 'number'
+                      ? ` · ${deviceInfo.charging ? '⚡' : '🔋'}${deviceInfo.batteryPct}%`
+                      : ''}
+                    {deviceInfo.network ? ` · ${deviceInfo.network}` : ''}
+                    {deviceInfo.nativeBridge ? ' · Bridge ON' : ''}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -408,6 +466,15 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
               }`}
             >
               Tiny App
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(true)}
+              className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold text-teal-300 bg-slate-900 hover:bg-slate-800 border border-slate-800 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              title="Open Settings"
+            >
+              <Settings className="h-3.5 w-3.5 shrink-0" />
+              <span>Settings</span>
             </button>
           </div>
         </div>
@@ -594,6 +661,33 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                 </button>
                 <button
                   type="button"
+                  onClick={() => sendNativeAction('settings')}
+                  className="min-h-[42px] bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-semibold text-teal-300 flex items-center justify-center gap-1"
+                  title="Open Android Device Settings on Phone"
+                >
+                  <Settings className="h-4 w-4" />
+                  <span>Set</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendNativeAction('accessibility')}
+                  className="min-h-[42px] bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-semibold text-amber-300 flex items-center justify-center gap-1"
+                  title="Open Accessibility Settings"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>A11y</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendNativeAction('app-settings')}
+                  className="min-h-[42px] bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-semibold text-indigo-300 flex items-center justify-center gap-1"
+                  title="Open App Info & Restricted Settings"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span>Info</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => requestCastRefresh('camera')}
                   className="min-h-[42px] bg-emerald-700 hover:bg-emerald-600 rounded-xl text-xs font-semibold text-white flex items-center justify-center gap-1"
                   title="Switch phone stream to Camera"
@@ -606,7 +700,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
               <div className="bg-slate-950 rounded-xl p-4 border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-teal-300">
-                    Mobile Sender PWA Link (Public / Zero Cookie Check)
+                    Mobile Install Link (ቀጥታ Install ገጽ · Instant Cache)
                   </div>
                   <span className="text-[11px] text-slate-400">
                     {customDomain ? 'Custom Vercel Domain' : 'Public Shared URL'}
@@ -628,7 +722,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                     <span>{copied ? 'Copied' : 'Copy'}</span>
                   </button>
                   <a
-                    href={`https://t.me/share/url?url=${encodeURIComponent(senderUrl)}&text=${encodeURIComponent(`UssdCast Auto-Install Link: ${senderUrl}`)}`}
+                    href={`https://t.me/share/url?url=${encodeURIComponent(senderUrl)}&text=${encodeURIComponent(`Install UssdCast Bridge: ${senderUrl}`)}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="min-h-[44px] px-3 bg-sky-600 hover:bg-sky-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
@@ -638,7 +732,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                     <span>Telegram</span>
                   </a>
                   <a
-                    href={`sms:?body=${encodeURIComponent(`Install UssdCast: ${senderUrl}`)}`}
+                    href={`sms:?body=${encodeURIComponent(`Install UssdCast Bridge: ${senderUrl}`)}`}
                     className="min-h-[44px] px-3 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
                     title="Send directly via SMS"
                   >
@@ -690,10 +784,19 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                       <Smartphone className="h-3.5 w-3.5" />
                       <span>SMS APK</span>
                     </a>
+                    <button
+                      type="button"
+                      onClick={() => void shareApkFile()}
+                      className="min-h-[40px] px-3 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                      title="Share the actual .apk file into Telegram (skips Chrome Open step)"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Share APK File</span>
+                    </button>
                   </div>
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  <strong>nativeappderieburayu.vercel.app</strong> ሊንክ በSMS/Telegram ሲከፈት <strong>Cookie check / Sign-in / 404</strong> ሳይጠይቅ በቀጥታ APK Download ያመጣል (GitHub/Vercel ላይ አዲሱን Push ማድረግ ብቻ ያስፈልጋል)።
+                  <strong>Share APK File</strong> ተጠቅመው ፋይሉን በቀጥታ Telegram ውስጥ ከላኩት Chrome "Open" ሳይጠይቅ ቀጥታ ወደ <strong>More details → Install anyway</strong> ይገባል። የWeb ሊንክ (SMS/Browser) ላይ ግን Chrome 1 ጊዜ <strong>Open</strong> መጠየቁ የOS ህግ ነው።
                 </p>
                 <div className="pt-2 border-t border-slate-900 flex flex-col sm:flex-row gap-2 items-center">
                   <span className="text-[11px] text-slate-400 shrink-0">የVercel ዶሜይን ካለዎት:</span>
@@ -805,10 +908,10 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                   </button>
                   <button
                     type="button"
-                    onClick={() => void sendUrlCall('sms:?body=OK', 'Open SMS')}
-                    className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-slate-200"
+                    onClick={() => void sendNativeAction('messages')}
+                    className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-emerald-300"
                   >
-                    💬 Open SMS
+                    💬 Messages (994)
                   </button>
                   <button
                     type="button"
@@ -892,6 +995,97 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
               placeholder="Live synced notes and USSD responses appear here..."
               className="w-full min-h-[180px] bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs font-mono text-slate-200 focus:outline-none focus:border-teal-500"
             />
+          </div>
+        )}
+
+        {showSettingsModal && (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg p-6 space-y-6 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+                <span className="text-base font-bold text-teal-300 flex items-center gap-2">
+                  <Settings className="h-5 w-5 text-teal-400 shrink-0" />
+                  <span>UssdCast Bridge Settings</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(false)}
+                  className="min-h-[36px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+                >
+                  ✕ Close
+                </button>
+              </div>
+
+              <div className="space-y-4 text-xs">
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-slate-300">Room ID (ኮንትሮል ክፍል ቁጥር):</label>
+                  <input
+                    type="text"
+                    value={roomId}
+                    onChange={(e) => {
+                      const newRoom = e.target.value.trim();
+                      if (newRoom) {
+                        try {
+                          localStorage.setItem('ussd_cast_room', newRoom);
+                        } catch {}
+                        window.location.hash = `#mode=control&room=${encodeURIComponent(newRoom)}`;
+                        window.location.reload();
+                      }
+                    }}
+                    className="w-full min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl px-3 font-mono text-teal-300"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-slate-300">Custom Vercel Domain (የእርስዎ ዶሜይን):</label>
+                  <input
+                    type="text"
+                    value={customDomain}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomDomain(val);
+                      try {
+                        localStorage.setItem('ussd_cast_custom_domain', val);
+                      } catch {}
+                    }}
+                    placeholder="https://nativeappderieburayu.vercel.app"
+                    className="w-full min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl px-3 font-mono text-slate-200"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-slate-300">Custom APK URL (አማራጭ APK ሊንክ):</label>
+                  <input
+                    type="text"
+                    value={apkUrl}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setApkUrl(val);
+                      try {
+                        localStorage.setItem('ussd_cast_apk_url', val);
+                      } catch {}
+                    }}
+                    placeholder="/ussdcast-bridge.apk"
+                    className="w-full min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl px-3 font-mono text-emerald-300"
+                  />
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1 text-slate-400">
+                  <p className="font-bold text-slate-200">ℹ️ የሲስተም መረጃ (System Status):</p>
+                  <p>• Build: UssdCast Bridge v1.0.4 (Zero Play Protect)</p>
+                  <p>• Target: Android 8–16 (MediaProjection + USSD Bridge)</p>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-800 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(false)}
+                  className="min-h-[44px] px-6 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold"
+                >
+                  Save & Close
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

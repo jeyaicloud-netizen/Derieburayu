@@ -71,7 +71,7 @@ async function startServer() {
     }
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Disposition', 'attachment; filename="ussdcast-bridge.apk"');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'public, max-age=120');
     res.sendFile(uploadedApkPath);
   });
 

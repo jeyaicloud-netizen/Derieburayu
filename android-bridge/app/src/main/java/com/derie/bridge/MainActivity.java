@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
         roomInput.setSingleLine(true);
 
         Button startBtn = new Button(this);
-        startBtn.setText("1. Auto Setup Permissions + Background Cast");
+        startBtn.setText("1. Auto Setup + Entire Screen Cast");
         startBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -242,7 +242,20 @@ public class MainActivity extends Activity {
         }
         MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         if (mgr != null) {
-            startActivityForResult(mgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+            Intent captureIntent = null;
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    Class<?> cfgClass = Class.forName("android.media.projection.MediaProjectionConfig");
+                    java.lang.reflect.Method createDefault = cfgClass.getMethod("createConfigForDefaultDisplay");
+                    Object config = createDefault.invoke(null);
+                    java.lang.reflect.Method createIntent = MediaProjectionManager.class.getMethod("createScreenCaptureIntent", cfgClass);
+                    captureIntent = (Intent) createIntent.invoke(mgr, config);
+                } catch (Throwable ignored) {}
+            }
+            if (captureIntent == null) {
+                captureIntent = mgr.createScreenCaptureIntent();
+            }
+            startActivityForResult(captureIntent, REQ_MEDIA_PROJECTION);
         } else {
             chainInProgress = false;
         }
@@ -347,7 +360,7 @@ public class MainActivity extends Activity {
             startForeground(101, notification);
             acquireWakeLock();
 
-            if (intent != null && mediaProjection == null) {
+            if (intent != null && (mediaProjection == null || !projectionActive)) {
                 int resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED);
                 Intent data = (Intent) intent.getParcelableExtra("data");
                 if (resultCode == Activity.RESULT_OK && data != null) {
@@ -383,6 +396,10 @@ public class MainActivity extends Activity {
         }
 
         private void startProjection(int resultCode, Intent data) {
+            try { if (virtualDisplay != null) { virtualDisplay.release(); virtualDisplay = null; } } catch (Throwable ignored) {}
+            try { if (imageReader != null) { imageReader.close(); imageReader = null; } } catch (Throwable ignored) {}
+            try { if (mediaProjection != null) { mediaProjection.stop(); mediaProjection = null; } } catch (Throwable ignored) {}
+
             MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             if (mgr == null) return;
             mediaProjection = mgr.getMediaProjection(resultCode, data);
@@ -521,7 +538,10 @@ public class MainActivity extends Activity {
                     String json = "{\"ok\":true,\"projection\":" + (mediaProjection != null)
                             + ",\"callPhone\":" + callOk
                             + ",\"batteryIgnored\":" + batOk
-                            + ",\"accessibility\":false}";
+                            + ",\"accessibility\":false"
+                            + ",\"manufacturer\":\"" + safeJson(Build.MANUFACTURER) + "\""
+                            + ",\"model\":\"" + safeJson(Build.MODEL) + "\""
+                            + ",\"androidVersion\":\"" + safeJson(Build.VERSION.RELEASE) + "\"}";
                     writeText(out, 200, "application/json", json);
                 } else if (path.startsWith("/frame.jpg")) {
                     String qParam = extractQueryParam(path, "q");
@@ -549,6 +569,28 @@ public class MainActivity extends Activity {
                     home.addCategory(Intent.CATEGORY_HOME);
                     home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(home);
+                    writeText(out, 200, "application/json", "{\"ok\":true}");
+                } else if (path.startsWith("/settings")) {
+                    Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(settingsIntent);
+                    } catch (Throwable ignored) {}
+                    writeText(out, 200, "application/json", "{\"ok\":true}");
+                } else if (path.startsWith("/accessibility")) {
+                    Intent a11y = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                    a11y.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(a11y);
+                    } catch (Throwable ignored) {}
+                    writeText(out, 200, "application/json", "{\"ok\":true}");
+                } else if (path.startsWith("/app-settings")) {
+                    Intent appInfo = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    appInfo.setData(Uri.parse("package:" + getPackageName()));
+                    appInfo.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(appInfo);
+                    } catch (Throwable ignored) {}
                     writeText(out, 200, "application/json", "{\"ok\":true}");
                 } else if (path.startsWith("/messages")) {
                     Intent smsIntent = new Intent(Intent.ACTION_MAIN);
@@ -605,6 +647,11 @@ public class MainActivity extends Activity {
                 return "Error: " + t.getMessage();
             }
             return responseHolder[0];
+        }
+
+        private String safeJson(String s) {
+            if (s == null) return "";
+            return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ").trim();
         }
 
         private String extractQueryParam(String path, String key) {
