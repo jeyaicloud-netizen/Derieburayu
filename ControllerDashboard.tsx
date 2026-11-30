@@ -278,7 +278,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
 
   const requestCastRefresh = async (castMode: 'auto' | 'camera' = 'auto') => {
     if (!busRef.current) return;
-    await busRef.current.sendCommand('cast', { castMode }, sendViaDc);
+    await busRef.current.sendCommand('cast', { castMode, enabled: true }, sendViaDc);
     setRemoteResult((prev) => `Requested ${castMode} stream from phone\n${prev}`);
   };
 
@@ -1075,8 +1075,8 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
 
                 <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1 text-slate-400">
                   <p className="font-bold text-slate-200">ℹ️ የሲስተም መረጃ (System Status):</p>
-                  <p>• Build: UssdCast Bridge v1.0.5 (Background Ntfy + MediaProjection + USSD)</p>
-                  <p>• Target: Android 8–16 (No PWA Stay-Open Required)</p>
+                  <p>• Build: UssdCast Bridge v1.0.6 (Auto Boot + Multi-SIM USSD + BG Cast)</p>
+                  <p>• Target: Android 8–16 (No PWA or Manual Send Required)</p>
                 </div>
               </div>
 

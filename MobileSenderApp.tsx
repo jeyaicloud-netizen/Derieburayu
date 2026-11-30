@@ -1874,56 +1874,64 @@ export const MobileSenderApp: React.FC<MobileSenderAppProps> = ({ roomId }) => {
               </div>
             )}
 
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={ussdReplyText}
-                onChange={(e) => setUssdReplyText(e.target.value)}
-                placeholder="የቴሌኮም USSD መልስ እዚህ ይጻፉ..."
-                className="flex-1 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 text-xs focus:outline-none focus:border-teal-500"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const clip = await navigator.clipboard?.readText();
-                    if (clip && clip.trim()) {
-                      setUssdReplyText(clip.trim());
-                      await reportProgress(`📩 ${clip.trim()}`);
-                    } else {
-                      setStatusNotice('Clipboard ባዶ ነው — መጀመሪያ የUSSD መልሱን Copy ያድርጉ።');
-                    }
-                  } catch {
-                    setStatusNotice('Paste ፍቃድ አልተሰጠም — እዚህ ሳጥን ውስጥ በእጅ Paste ያድርጉ።');
-                  }
-                }}
-                className="min-h-[44px] px-3 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs font-semibold text-teal-300 shrink-0"
-              >
-                📋 Paste & Send
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={sendUssdReply}
-              className="w-full min-h-[44px] bg-teal-600 hover:bg-teal-500 rounded-xl text-xs font-semibold text-white"
-            >
-              ውጤቱን ወደ Controller ላክ
-            </button>
-            <input
-              ref={screenshotInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleScreenshotUpload}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => screenshotInputRef.current?.click()}
-              className="w-full min-h-[42px] bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs font-semibold text-teal-300 flex items-center justify-center gap-2"
-            >
-              <Camera className="h-4 w-4 shrink-0" />
-              <span>📷 የDialer / USSD Screenshot ወደ Controller ላክ</span>
-            </button>
+            {nativeBridgeOnline ? (
+              <div className="rounded-xl p-3 bg-emerald-950/50 border border-emerald-700/60 text-xs text-emerald-200 leading-relaxed">
+                ✅ <strong>Native Background Auto-Mode Active</strong> — ከController `*804#` ሲላክ ውጤቱ <strong>በራሱ (Automatically)</strong> ወደ Controller ይላካል፤ PWA ወይም App ውስጥ መግባትም ሆነ "ውጤቱን ላክ" መንካት አያስፈልግም።
+              </div>
+            ) : (
+              <>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={ussdReplyText}
+                    onChange={(e) => setUssdReplyText(e.target.value)}
+                    placeholder="የቴሌኮም USSD መልስ እዚህ ይጻፉ..."
+                    className="flex-1 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 text-xs focus:outline-none focus:border-teal-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const clip = await navigator.clipboard?.readText();
+                        if (clip && clip.trim()) {
+                          setUssdReplyText(clip.trim());
+                          await reportProgress(`📩 ${clip.trim()}`);
+                        } else {
+                          setStatusNotice('Clipboard ባዶ ነው — መጀመሪያ የUSSD መልሱን Copy ያድርጉ።');
+                        }
+                      } catch {
+                        setStatusNotice('Paste ፍቃድ አልተሰጠም — እዚህ ሳጥን ውስጥ በእጅ Paste ያድርጉ።');
+                      }
+                    }}
+                    className="min-h-[44px] px-3 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs font-semibold text-teal-300 shrink-0"
+                  >
+                    📋 Paste & Send
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={sendUssdReply}
+                  className="w-full min-h-[44px] bg-teal-600 hover:bg-teal-500 rounded-xl text-xs font-semibold text-white"
+                >
+                  ውጤቱን ወደ Controller ላክ
+                </button>
+                <input
+                  ref={screenshotInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleScreenshotUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => screenshotInputRef.current?.click()}
+                  className="w-full min-h-[42px] bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs font-semibold text-teal-300 flex items-center justify-center gap-2"
+                >
+                  <Camera className="h-4 w-4 shrink-0" />
+                  <span>📷 የDialer / USSD Screenshot ወደ Controller ላክ</span>
+                </button>
+              </>
+            )}
           </div>
 
           <div className="space-y-2 pt-2 border-t border-slate-800">
