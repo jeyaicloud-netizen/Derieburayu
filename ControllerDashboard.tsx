@@ -17,16 +17,25 @@ import {
   ExternalLink,
   Hand,
   Home,
+  Lock,
   Monitor,
+  QrCode,
   RefreshCw,
   Send,
   Settings,
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { WebRtcEngine } from './WebRtcEngine';
 import { ReliableCommandBus } from './ReliableCommandBus';
 import { TinyAppBridge } from './TinyAppBridge';
+import { MathMlLensPanel } from './MathMlLensPanel';
+import {
+  MathMlObservation,
+  MlModelSnapshot,
+  TransparentMLObserver,
+} from './TrustMathMlEngine';
 import { BridgeMessage, DeviceInfo } from './types';
 
 interface ControllerDashboardProps {
@@ -82,7 +91,7 @@ const POINTER_PRESETS = [
 ];
 
 export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId }) => {
-  const [activeTab, setActiveTab] = useState<'controller' | 'app1' | 'tiny'>('controller');
+  const [activeTab, setActiveTab] = useState<'controller' | 'ml-lens' | 'app1' | 'tiny'>('controller');
   const [ussdCode, setUssdCode] = useState('*804#');
   const [urlCallInput, setUrlCallInput] = useState('tel:*804#');
   const [pointerLabel, setPointerLabel] = useState('Allow ይንኩ');
@@ -103,6 +112,13 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
   const fallbackImgRef = useRef<HTMLImageElement | null>(null);
   const engineRef = useRef<WebRtcEngine | null>(null);
   const busRef = useRef<ReliableCommandBus | null>(null);
+  const observerRef = useRef<TransparentMLObserver>(new TransparentMLObserver());
+  const deviceInfoRef = useRef<DeviceInfo | null>(null);
+  const peerConnectedRef = useRef<boolean>(false);
+  const [mlObservations, setMlObservations] = useState<MathMlObservation[]>([]);
+  const [mlSnapshot, setMlSnapshot] = useState<MlModelSnapshot>(() =>
+    observerRef.current.getSnapshot()
+  );
 
   const [customDomain, setCustomDomain] = useState<string>(() => {
     try {
@@ -124,6 +140,10 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
   });
 
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [showQrModal, setShowQrModal] = useState<boolean>(false);
+  const [qrWifiSsid, setQrWifiSsid] = useState<string>('');
+  const [qrWifiPass, setQrWifiPass] = useState<string>('');
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
 
   const getPublicBaseUrl = () => {
     if (customDomain.trim()) {
@@ -143,34 +163,126 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
     apkUrl.trim() ? `&apk=${encodeURIComponent(apkUrl.trim())}` : ''
   }#mode=sender&room=${roomId}`;
 
+  const provisioningPayloadObj: Record<string, unknown> = {
+    'android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME':
+      'com.derie.bridge/com.derie.bridge.MainActivity$BridgeDeviceAdminReceiver',
+    'android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM':
+      'kmM5FOjIJH8kDg1c0EFXekyLF6LoNoBSgjV4rII_06U',
+    'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION': directApkUrl,
+    'android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED': true,
+    'android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE': {
+      roomId,
+    },
+  };
+  if (qrWifiSsid.trim()) {
+    provisioningPayloadObj['android.app.extra.PROVISIONING_WIFI_SSID'] = qrWifiSsid.trim();
+    if (qrWifiPass.trim()) {
+      provisioningPayloadObj['android.app.extra.PROVISIONING_WIFI_PASSWORD'] = qrWifiPass.trim();
+      provisioningPayloadObj['android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE'] = 'WPA';
+    } else {
+      provisioningPayloadObj['android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE'] = 'NONE';
+    }
+  }
+  const provisioningJson = JSON.stringify(provisioningPayloadObj);
+
+  useEffect(() => {
+    if (!showQrModal) return;
+    let active = true;
+    void QRCode.toDataURL(provisioningJson, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showQrModal, provisioningJson]);
+
+  useEffect(() => {
+    deviceInfoRef.current = deviceInfo;
+  }, [deviceInfo]);
+
+  useEffect(() => {
+    peerConnectedRef.current = peerConnected;
+  }, [peerConnected]);
+
+  const syncMlState = () => {
+    setMlObservations(observerRef.current.getObservations());
+    setMlSnapshot(observerRef.current.getSnapshot());
+  };
+
   useEffect(() => {
     TinyAppBridge.setRoomId(roomId);
 
-    const bus = new ReliableCommandBus(roomId, (msg) => {
-      if (msg?.action === 'device-info' && msg.deviceInfo) {
-        setDeviceInfo(msg.deviceInfo);
-        return;
-      }
-      if (msg?.action === 'screenshot' && typeof msg.screenshotUrl === 'string') {
-        if (msg.label === 'bgframe') {
-          setFallbackFrameUrl(msg.screenshotUrl);
-        } else {
-          setPinnedScreenshotUrl(msg.screenshotUrl);
-          setRemoteResult((prev) => `📷 Dialer/USSD screenshot received!\n${prev}`);
+    const recordMessageObservation = (
+      msg: BridgeMessage,
+      direction: 'outgoing' | 'incoming' | 'probe'
+    ) => {
+      void observerRef.current
+        .evaluateWithAsyncSha256(
+          {
+            roomId,
+            msg,
+            direction,
+            deviceInfo: deviceInfoRef.current,
+            peerConnected: peerConnectedRef.current,
+          },
+          () => syncMlState()
+        )
+        .then(() => syncMlState());
+      syncMlState();
+    };
+
+    const bus = new ReliableCommandBus(
+      roomId,
+      (msg) => {
+        if (msg?.action === 'device-info' && msg.deviceInfo) {
+          deviceInfoRef.current = msg.deviceInfo;
+          setDeviceInfo(msg.deviceInfo);
+          return;
         }
-        return;
+        if (msg?.action === 'screenshot' && typeof msg.screenshotUrl === 'string') {
+          if (msg.label === 'bgframe') {
+            setFallbackFrameUrl(msg.screenshotUrl);
+          } else {
+            setPinnedScreenshotUrl(msg.screenshotUrl);
+            setRemoteResult((prev) => `📷 Dialer/USSD screenshot received!\n${prev}`);
+          }
+          return;
+        }
+        if (msg && msg.text) {
+          const time = new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
+          setRemoteResult((prev) => `[${time}] ${msg.text}\n${prev}`);
+        }
+      },
+      undefined,
+      (msg, dir) => {
+        recordMessageObservation(msg, dir);
       }
-      if (msg && msg.text) {
-        const time = new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        });
-        setRemoteResult((prev) => `[${time}] ${msg.text}\n${prev}`);
-      }
-    });
+    );
     bus.startListening();
     busRef.current = bus;
+
+    // Baseline session initialization probe so Math & ML Lens starts with live session telemetry
+    recordMessageObservation(
+      {
+        id: 'init_' + Date.now(),
+        action: 'refresh-info',
+        label: 'Session Telemetry Baseline',
+        ts: Date.now(),
+      },
+      'probe'
+    );
 
     const engine = new WebRtcEngine(roomId, false);
     engineRef.current = engine;
@@ -192,6 +304,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
         bus.handleIncomingMessage(msg, false);
       },
       (connected) => {
+        peerConnectedRef.current = connected;
         setPeerConnected(connected);
       },
       undefined,
@@ -214,6 +327,51 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
       bus.destroy();
     };
   }, [roomId]);
+
+  const handleProbeScenario = (scenario: {
+    action: string;
+    label: string;
+    code?: string;
+    touchX?: number;
+    touchY?: number;
+    tsOffsetMs?: number;
+    tamperDigest?: boolean;
+  }) => {
+    const ts = Date.now() + (scenario.tsOffsetMs ?? 0);
+    const probeMsg: BridgeMessage = {
+      id: 'probe_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      action: scenario.action as BridgeMessage['action'],
+      label: scenario.label,
+      code: scenario.code,
+      touchX: scenario.touchX,
+      touchY: scenario.touchY,
+      digest: scenario.tamperDigest ? '0000tampered0000' : undefined,
+      ts,
+    };
+    void observerRef.current
+      .evaluateWithAsyncSha256(
+        {
+          roomId,
+          msg: probeMsg,
+          direction: 'probe',
+          deviceInfo,
+          peerConnected,
+        },
+        () => syncMlState()
+      )
+      .then(() => syncMlState());
+    syncMlState();
+  };
+
+  const handleTrainObservation = (obsId: string, label: 0 | 1) => {
+    observerRef.current.trainOnObservation(obsId, label);
+    syncMlState();
+  };
+
+  const handleResetMlModel = () => {
+    observerRef.current.resetModel();
+    syncMlState();
+  };
 
   const sendViaDc = (msg: BridgeMessage): boolean => {
     return engineRef.current ? engineRef.current.sendData(msg) : false;
@@ -242,7 +400,17 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
   };
 
   const sendNativeAction = async (
-    action: 'back' | 'home' | 'messages' | 'autoclick' | 'settings' | 'accessibility' | 'app-settings',
+    action:
+      | 'back'
+      | 'home'
+      | 'messages'
+      | 'autoclick'
+      | 'settings'
+      | 'accessibility'
+      | 'app-settings'
+      | 'lock'
+      | 'camera-policy'
+      | 'refresh-info',
     enabled?: boolean
   ) => {
     if (!busRef.current) return;
@@ -250,6 +418,8 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
     const label =
       action === 'autoclick'
         ? `Auto Clicker ${enabled ? 'START' : 'STOP'}`
+        : action === 'camera-policy'
+        ? `Camera ${enabled ? 'DISABLED' : 'ENABLED'}`
         : action.toUpperCase();
     setRemoteResult((prev) => `Sent Native Action: ${label}\n${prev}`);
   };
@@ -435,6 +605,11 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                       ? ` · ${deviceInfo.charging ? '⚡' : '🔋'}${deviceInfo.batteryPct}%`
                       : ''}
                     {deviceInfo.network ? ` · ${deviceInfo.network}` : ''}
+                    {deviceInfo.deviceOwner
+                      ? ' · 🏢 Device Owner'
+                      : deviceInfo.deviceAdmin
+                      ? ' · 🛡️ Admin'
+                      : ''}
                     {deviceInfo.nativeBridge ? ' · Bridge ON' : ''}
                   </span>
                 </>
@@ -442,7 +617,7 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
             </div>
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 shrink-0">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 max-w-full">
             <button
               type="button"
               onClick={() => setActiveTab('controller')}
@@ -453,6 +628,17 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
               }`}
             >
               Live Controller
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('ml-lens')}
+              className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                activeTab === 'ml-lens'
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Math & ML Lens
             </button>
             <button
               type="button"
@@ -475,6 +661,15 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
               }`}
             >
               Tiny App
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold text-emerald-300 bg-slate-900 hover:bg-slate-800 border border-slate-800 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              title="Open Device Owner QR Provisioning"
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0" />
+              <span>Owner QR</span>
             </button>
             <button
               type="button"
@@ -704,6 +899,40 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                   <Camera className="h-3.5 w-3.5" />
                   <span>Cam</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void sendNativeAction('lock')}
+                  className="min-h-[42px] bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-semibold text-rose-300 flex items-center justify-center gap-1"
+                  title="Lock screen via Device Admin / Device Owner"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>Lock</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void sendNativeAction('refresh-info')}
+                  className="min-h-[42px] bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-semibold text-sky-300 flex items-center justify-center gap-1"
+                  title="Refresh Phone Telemetry (Battery, Network, Device Owner)"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Info+</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void sendNativeAction('camera-policy', true)}
+                  className="min-h-[42px] bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-semibold text-amber-300 flex items-center justify-center gap-1"
+                  title="Disable Device Camera (Requires Device Owner)"
+                >
+                  <span>Cam Off</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void sendNativeAction('camera-policy', false)}
+                  className="min-h-[42px] bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-semibold text-emerald-300 flex items-center justify-center gap-1"
+                  title="Enable Device Camera (Requires Device Owner)"
+                >
+                  <span>Cam On</span>
+                </button>
               </div>
 
               <div className="bg-slate-950 rounded-xl p-4 border border-slate-800 space-y-3">
@@ -917,6 +1146,13 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                   </button>
                   <button
                     type="button"
+                    onClick={() => void sendUrlCall('sms:999', 'Open 999 Messages')}
+                    className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-rose-300"
+                  >
+                    💬 SMS 999
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void sendNativeAction('messages')}
                     className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-emerald-300"
                   >
@@ -928,6 +1164,20 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                     className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-slate-200"
                   >
                     ⚙️ Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void sendUrlCall('settings://about', 'About Phone')}
+                    className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-sky-300"
+                  >
+                    📱 About Phone
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void sendUrlCall('settings://wifi', 'Wi-Fi Settings')}
+                    className="min-h-[36px] bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-[11px] font-semibold text-cyan-300"
+                  >
+                    📶 Wi-Fi
                   </button>
                 </div>
                 <div className="flex gap-2">
@@ -958,6 +1208,20 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
               </div>
             </div>
           </div>
+        )}
+
+        {activeTab === 'ml-lens' && (
+          <MathMlLensPanel
+            roomId={roomId}
+            deviceInfo={deviceInfo}
+            peerConnected={peerConnected}
+            observations={mlObservations}
+            snapshot={mlSnapshot}
+            touchTrail={observerRef.current.getTouchTrail()}
+            onProbeScenario={handleProbeScenario}
+            onTrainObservation={handleTrainObservation}
+            onResetModel={handleResetMlModel}
+          />
         )}
 
         {activeTab === 'app1' && (
@@ -1073,10 +1337,13 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                   />
                 </div>
 
-                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1 text-slate-400">
+                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5 text-slate-400">
                   <p className="font-bold text-slate-200">ℹ️ የሲስተም መረጃ (System Status):</p>
-                  <p>• Build: UssdCast Bridge v1.0.6 (Auto Boot + Multi-SIM USSD + BG Cast)</p>
-                  <p>• Target: Android 8–16 (No PWA or Manual Send Required)</p>
+                  <p>• Build: UssdCast Bridge v1.0.11 (Device Owner MDM + Telemetry + Multi-SIM USSD + BG Cast)</p>
+                  <p>• Target: Android 8–16 (Official DevicePolicyManager Support)</p>
+                  <p className="text-[11px] font-mono text-teal-300 break-all pt-1">
+                    ADB Device Owner: adb shell dpm set-device-owner com.derie.bridge/.MainActivity\$BridgeDeviceAdminReceiver
+                  </p>
                 </div>
               </div>
 
@@ -1088,6 +1355,106 @@ export const ControllerDashboard: React.FC<ControllerDashboardProps> = ({ roomId
                 >
                   Save & Close
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {showQrModal && (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg p-6 space-y-5 shadow-2xl my-auto">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3.5">
+                <span className="text-base font-bold text-emerald-300 flex items-center gap-2">
+                  <QrCode className="h-5 w-5 text-emerald-400 shrink-0" />
+                  <span>Device Owner QR (0 USB Debugging)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowQrModal(false)}
+                  className="min-h-[36px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+                >
+                  ✕ Close
+                </button>
+              </div>
+
+              <div className="flex flex-col items-center gap-3 bg-slate-950 border border-slate-800 rounded-2xl p-4">
+                {qrDataUrl ? (
+                  <div className="bg-white p-3 rounded-2xl shadow-lg">
+                    <img
+                      src={qrDataUrl}
+                      alt="Android Device Owner Provisioning QR Code"
+                      className="w-56 h-56 object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-56 h-56 flex items-center justify-center text-xs text-slate-400">
+                    Generating QR...
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-400 text-center leading-relaxed">
+                  1) የሙከራ ስልኩን <strong>Factory Reset</strong> ካደረጉ በኋላ መጀመሪያው{' '}
+                  <strong>"Welcome / Hi there"</strong> ስክሪን ላይ <strong>6 ጊዜ</strong> ይንኩ።
+                  <br />
+                  2) ይህን QR Code Scan ሲያደርግ ያለ USB Debugging ራሱ APK-ውን አውርዶ{' '}
+                  <strong>Device Owner (Room: {roomId})</strong> ያደርገዋል።
+                </p>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-300">
+                      Wi-Fi SSID (አማራጭ):
+                    </label>
+                    <input
+                      type="text"
+                      value={qrWifiSsid}
+                      onChange={(e) => setQrWifiSsid(e.target.value)}
+                      placeholder="e.g. OfficeWiFi"
+                      className="w-full min-h-[38px] bg-slate-950 border border-slate-800 rounded-xl px-3 text-slate-200"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-300">
+                      Wi-Fi Password (አማራጭ):
+                    </label>
+                    <input
+                      type="text"
+                      value={qrWifiPass}
+                      onChange={(e) => setQrWifiPass(e.target.value)}
+                      placeholder="WPA password"
+                      className="w-full min-h-[38px] bg-slate-950 border border-slate-800 rounded-xl px-3 text-slate-200"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-300">APK Download URL inside QR:</label>
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 font-mono text-[11px] text-emerald-300 break-all">
+                    {directApkUrl}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-800 flex flex-wrap gap-2 justify-between">
+                <button
+                  type="button"
+                  onClick={() => copyLink(provisioningJson)}
+                  className="min-h-[40px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy QR JSON</span>
+                </button>
+                {qrDataUrl && (
+                  <a
+                    href={qrDataUrl}
+                    download={`ussdcast-owner-qr-${roomId}.png`}
+                    className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>Download QR PNG</span>
+                  </a>
+                )}
               </div>
             </div>
           </div>

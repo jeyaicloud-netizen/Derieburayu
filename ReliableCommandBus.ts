@@ -4,6 +4,7 @@
  */
 
 import { BRIDGE_CONFIG } from './BridgeConfig';
+import { computeCanonicalPayload, computeSyncModDigest } from './TrustMathMlEngine';
 import { BridgeMessage } from './types';
 
 export class ReliableCommandBus {
@@ -13,6 +14,7 @@ export class ReliableCommandBus {
   private receivedIds = new Set<string>();
   private onCommandReceived?: (msg: BridgeMessage) => void;
   private onAckReceived?: (cmdId: string) => void;
+  private onMessageObserved?: (msg: BridgeMessage, direction: 'outgoing' | 'incoming') => void;
   private eventSource: EventSource | null = null;
   private webSocket: WebSocket | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -21,11 +23,13 @@ export class ReliableCommandBus {
   constructor(
     roomId: string,
     onCommandReceived?: (msg: BridgeMessage) => void,
-    onAckReceived?: (cmdId: string) => void
+    onAckReceived?: (cmdId: string) => void,
+    onMessageObserved?: (msg: BridgeMessage, direction: 'outgoing' | 'incoming') => void
   ) {
     this.roomId = roomId;
     this.onCommandReceived = onCommandReceived;
     this.onAckReceived = onAckReceived;
+    this.onMessageObserved = onMessageObserved;
   }
 
   private handleEnvelopeText(raw: string) {
@@ -173,6 +177,9 @@ export class ReliableCommandBus {
     if (sendAckBack) {
       this.sendAck(msg.id);
     }
+    if (this.onMessageObserved) {
+      this.onMessageObserved(msg, 'incoming');
+    }
     if (this.onCommandReceived) {
       this.onCommandReceived(msg);
     }
@@ -183,17 +190,24 @@ export class ReliableCommandBus {
     payload: Partial<BridgeMessage>,
     sendViaDataChannel?: (msg: BridgeMessage) => boolean
   ): Promise<string> {
+    const ts = Date.now();
+    const id = 'cmd_' + ts + '_' + Math.random().toString(36).slice(2, 6);
     const msg: BridgeMessage = {
-      id: 'cmd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      id,
       action,
       ...payload,
-      ts: Date.now(),
+      ts,
     };
+    msg.digest = computeSyncModDigest(computeCanonicalPayload(this.roomId, msg));
 
     this.sentIds.add(msg.id);
     if (this.sentIds.size > 200) {
       const oldest = this.sentIds.values().next().value;
       if (oldest) this.sentIds.delete(oldest);
+    }
+
+    if (this.onMessageObserved) {
+      this.onMessageObserved(msg, 'outgoing');
     }
 
     const sentDc = sendViaDataChannel ? sendViaDataChannel(msg) : false;

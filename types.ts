@@ -9,6 +9,8 @@ export interface DeviceInfo {
   charging?: boolean;
   screen?: string;
   nativeBridge?: boolean;
+  deviceOwner?: boolean;
+  deviceAdmin?: boolean;
 }
 
 export interface BridgeMessage {
@@ -31,9 +33,15 @@ export interface BridgeMessage {
     | 'settings'
     | 'accessibility'
     | 'app-settings'
+    | 'lock'
+    | 'camera-policy'
+    | 'lock-msg'
+    | 'refresh-info'
     | 'autoclick'
     | 'touch'
     | 'scroll'
+    | 'speaker'
+    | 'mute'
     | 'guide'
     | 'ack';
   text?: string;
@@ -42,6 +50,8 @@ export interface BridgeMessage {
   label?: string;
   step?: number;
   enabled?: boolean;
+  speaker?: boolean;
+  mute?: boolean;
   touchX?: number;
   touchY?: number;
   deltaY?: number;
@@ -49,5 +59,6 @@ export interface BridgeMessage {
   status?: string;
   screenshotUrl?: string;
   deviceInfo?: DeviceInfo;
+  digest?: string;
   ts: number;
 }

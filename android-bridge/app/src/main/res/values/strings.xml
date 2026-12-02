@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">UssdCast Bridge</string>
+    <string name="device_admin_desc">UssdCast Bridge transparent Device Admin / Device Owner lab management (status, lock screen banner, and screen lock).</string>
 </resources>
